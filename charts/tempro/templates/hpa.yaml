@@ -14,7 +14,7 @@ spec:
     kind: Deployment
     name: {{ include "tempro.componentName" (dict "ctx" $ "role" $role) }}
   minReplicas: {{ include "tempro.minReplicas" (dict "cfg" $cfg) }}
-  maxReplicas: {{ include "tempro.maxReplicas" (dict "cfg" $cfg) }}
+  maxReplicas: {{ include "tempro.maxReplicas" (dict "cfg" $cfg "role" $role) }}
   metrics:
     - type: Resource
       resource:

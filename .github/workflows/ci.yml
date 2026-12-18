@@ -58,6 +58,24 @@ jobs:
           helm template tempro charts/tempro
           --set antiAffinity=hard --set networkPolicy.enabled=true
           > /dev/null
+      - name: Reject an explicit maxReplicas below minReplicas
+        run: |
+          if helm template tempro charts/tempro \
+            --set roles.api.autoscaling.minReplicas=3 \
+            --set roles.api.autoscaling.maxReplicas=2 \
+            > /dev/null 2> "$RUNNER_TEMP/max-below-min.err"; then
+            echo "rendering must fail when maxReplicas < minReplicas"
+            exit 1
+          fi
+          grep -F 'roles.api.autoscaling.maxReplicas (2) must be >= minReplicas (3)' \
+            "$RUNNER_TEMP/max-below-min.err"
+      - name: Default a null maxReplicas to twice minReplicas
+        run: |
+          helm template tempro charts/tempro \
+            --set roles.api.autoscaling.minReplicas=3 \
+            --set roles.api.autoscaling.maxReplicas=null \
+            > "$RUNNER_TEMP/max-null.yaml"
+          grep -E '^  maxReplicas: 6$' "$RUNNER_TEMP/max-null.yaml"
       - name: Render a long release name (names stay within 63 characters)
         run: |
           helm template a-long-release-name-close-to-the-helm-limit-of-53-ch charts/tempro \

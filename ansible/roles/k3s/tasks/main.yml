@@ -9,6 +9,22 @@
   # Never print the token, even on failure or with -v.
   no_log: true
 
+# ufw (base role) opens base_k3s_pod_cidr / base_k3s_service_cidr: k3s must
+# use the same networks, or pod and service traffic is silently dropped. The
+# fallbacks are the base role's defaults, which are not visible in this play.
+- name: Require the k3s networks to match the ones ufw allows
+  ansible.builtin.assert:
+    that:
+      - k3s_cluster_cidr == (base_k3s_pod_cidr | default('10.42.0.0/16'))
+      - k3s_service_cidr == (base_k3s_service_cidr | default('10.43.0.0/16'))
+    fail_msg: >-
+      k3s_cluster_cidr ({{ k3s_cluster_cidr }}) and k3s_service_cidr
+      ({{ k3s_service_cidr }}) must equal base_k3s_pod_cidr and
+      base_k3s_service_cidr, which ufw allows. Set the base_* variables in
+      group_vars instead of overriding the k3s ones.
+    quiet: true
+  when: k3s_role == 'server'
+
 - name: Ensure k3s configuration directory exists
   ansible.builtin.file:
     path: /etc/rancher/k3s

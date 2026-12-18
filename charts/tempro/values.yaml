@@ -33,8 +33,9 @@ containerPort: 8080
 # One Deployment per role. Same image, different `--role`: each key is passed
 # verbatim, so a single-process setup can disable these four and add a role
 # named `all` (see the README). `autoscaling` is optional per role; when
-# enabled, minReplicas defaults to 1, maxReplicas to twice minReplicas and
-# targetCPUUtilizationPercentage to 70.
+# enabled, minReplicas defaults to 1, maxReplicas (absent or null) to twice
+# minReplicas and targetCPUUtilizationPercentage to 70. An explicit
+# maxReplicas lower than minReplicas fails the render.
 roles:
   api:
     enabled: true

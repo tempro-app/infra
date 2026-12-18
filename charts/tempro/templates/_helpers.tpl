@@ -43,12 +43,21 @@ otherwise replicas (default 1).
 {{- end -}}
 
 {{/*
-Maximum number of replicas with autoscaling: maxReplicas, otherwise twice
-the minimum from tempro.minReplicas (so it is never below it).
+Maximum number of replicas with autoscaling: maxReplicas when set, otherwise
+(absent or null) twice the minimum from tempro.minReplicas. An explicit value
+below the minimum fails the render instead of producing an invalid HPA.
+Call with (dict "cfg" $cfg "role" $role).
 */}}
 {{- define "tempro.maxReplicas" -}}
 {{- $min := int (include "tempro.minReplicas" .) -}}
-{{- dig "autoscaling" "maxReplicas" (mul $min 2) .cfg | int -}}
+{{- $autoscaling := .cfg.autoscaling | default dict -}}
+{{- if or (not (hasKey $autoscaling "maxReplicas")) (kindIs "invalid" $autoscaling.maxReplicas) -}}
+{{- mul $min 2 -}}
+{{- else if lt (int $autoscaling.maxReplicas) $min -}}
+{{- fail (printf "roles.%s.autoscaling.maxReplicas (%d) must be >= minReplicas (%d)" (.role | default "<role>") (int $autoscaling.maxReplicas) $min) -}}
+{{- else -}}
+{{- int $autoscaling.maxReplicas -}}
+{{- end -}}
 {{- end -}}
 
 {{/* Common labels. */}}

@@ -1,14 +1,26 @@
 ---
 # "server" (control plane + embedded etcd) or "agent".
 k3s_role: server
-# Pin the exact k3s release; upgrade deliberately.
+# Pin the exact k3s release; upgrade deliberately. Changing it upgrades the
+# nodes on the next run (servers one at a time). When changing it, also update
+# k3s_install_script_sha256 for the install.sh of that release.
 k3s_version: v1.33.4+k3s1
 # Shared cluster token. REQUIRED: define it in the private, encrypted inventory.
 k3s_token: ""
 # First server initializes the cluster; the rest join it.
 k3s_first_server: "{{ groups['k3s_servers'] | first }}"
 k3s_api_port: 6443
-k3s_install_script_url: https://get.k3s.io
+# Installer pinned to the release tag and verified with its SHA-256
+# (sha256sum of the downloaded install.sh).
+k3s_install_script_url: "https://raw.githubusercontent.com/k3s-io/k3s/{{ k3s_version | urlencode }}/install.sh"
+k3s_install_script_sha256: 9ca7930c31179d83bc13de20078fd8ad3e1ee00875b31f39a7e524ca4ef7d9de
+# Private address of this node, used for node-ip and to join the first
+# server. Must be inside base_cluster_cidr (ufw only allows k3s traffic there).
+# Defaults to ansible_host, which is only right when you SSH over the private
+# network.
+k3s_node_ip: "{{ ansible_host }}"
+# Optional network interface for flannel (for example enp0s6); empty = auto.
+k3s_flannel_iface: ""
 # Components replaced by cluster add-ons managed through Flux.
 k3s_disable:
   - traefik

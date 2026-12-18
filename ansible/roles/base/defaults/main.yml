@@ -13,6 +13,11 @@ base_k3s_service_cidr: 10.43.0.0/16
 base_public_tcp_ports:
   - 80
   - 443
+# Oracle Cloud Ubuntu images ship iptables rules (iptables-persistent) that end
+# INPUT and FORWARD with a REJECT, which wins over ufw allow rules and blocks
+# 80/443, 6443 and flannel. Set to true on Oracle Cloud to remove those two
+# rules (saved and live) so ufw is the only firewall on the node.
+base_oracle_cloud_iptables_cleanup: false
 base_packages:
   - unattended-upgrades
   - fail2ban

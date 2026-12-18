@@ -17,7 +17,9 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - run: pipx run yamllint --strict .
+      - name: Install pinned yamllint
+        run: pip install "$(grep '^yamllint==' ansible/requirements.txt)"
+      - run: yamllint --strict .
 
   ansible-lint:
     runs-on: ubuntu-latest
@@ -29,8 +31,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - name: Install ansible-lint
-        run: pip install ansible-lint
+      - name: Install pinned ansible-core and ansible-lint
+        run: pip install -r requirements.txt
       - name: Install collections
         run: ansible-galaxy collection install -r requirements.yml
       - run: ansible-lint --strict
@@ -43,11 +45,21 @@ jobs:
       - run: helm lint --strict charts/tempro
       - name: Render with defaults
         run: helm template tempro charts/tempro > /dev/null
-      - name: Render single-node variant
+      - name: Render single-node variant (one replica per role, no PDBs)
+        run: |
+          helm template tempro charts/tempro \
+            --set roles.api.autoscaling.enabled=false \
+            --set roles.api.replicas=1 --set roles.realtime.replicas=1 \
+            --set roles.worker.replicas=1 --set roles.hub.replicas=1 \
+            > "$RUNNER_TEMP/single-node.yaml"
+          test "$(grep -c 'kind: PodDisruptionBudget' "$RUNNER_TEMP/single-node.yaml")" = 0
+      - name: Render hard anti-affinity and network policies
         run: >-
           helm template tempro charts/tempro
-          --set roles.api.autoscaling.enabled=false
-          --set roles.api.replicas=1 --set roles.realtime.replicas=1
-          --set roles.worker.replicas=1 --set roles.hub.replicas=1
-          --set podDisruptionBudget.enabled=false
-          --set antiAffinity=hard > /dev/null
+          --set antiAffinity=hard --set networkPolicy.enabled=true
+          > /dev/null
+      - name: Render a long release name (names stay within 63 characters)
+        run: |
+          helm template a-long-release-name-close-to-the-helm-limit-of-53-ch charts/tempro \
+            > "$RUNNER_TEMP/long-name.yaml"
+          ! grep -E '^  name: .{64,}$' "$RUNNER_TEMP/long-name.yaml"

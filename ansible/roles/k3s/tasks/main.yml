@@ -6,6 +6,8 @@
       - k3s_role in ['server', 'agent']
     fail_msg: Define k3s_token (>= 32 chars, encrypted) and a valid k3s_role.
     quiet: true
+  # Never print the token, even on failure or with -v.
+  no_log: true
 
 - name: Ensure k3s configuration directory exists
   ansible.builtin.file:
@@ -22,23 +24,37 @@
     owner: root
     group: root
     mode: "0600"
+  # The file contains the cluster token: keep it out of logs and --diff.
+  no_log: true
+  diff: false
   notify: Restart k3s
 
-- name: Download the k3s installer
+- name: Download the k3s installer (pinned and checksum verified)
   ansible.builtin.get_url:
     url: "{{ k3s_install_script_url }}"
+    checksum: "sha256:{{ k3s_install_script_sha256 }}"
     dest: /usr/local/bin/k3s-install.sh
     owner: root
     group: root
     mode: "0700"
 
-- name: Install k3s
+- name: Read the installed k3s version
+  ansible.builtin.command:
+    cmd: /usr/local/bin/k3s --version
+  register: k3s_installed
+  changed_when: false
+  failed_when: false
+
+# Installs k3s, or upgrades it in place when k3s_version changed. Servers run
+# with serial: 1 in the playbook, so the control plane keeps its quorum.
+- name: Install or upgrade k3s
   ansible.builtin.command:
     cmd: /usr/local/bin/k3s-install.sh {{ k3s_role }}
-    creates: "{{ '/etc/systemd/system/k3s.service' if k3s_role == 'server' else '/etc/systemd/system/k3s-agent.service' }}"
   environment:
     INSTALL_K3S_VERSION: "{{ k3s_version }}"
     INSTALL_K3S_SKIP_START: "false"
+  when: k3s_installed.rc != 0 or k3s_version not in k3s_installed.stdout
+  changed_when: true
 
 - name: Ensure k3s is running
   ansible.builtin.service:

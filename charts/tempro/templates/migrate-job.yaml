@@ -2,7 +2,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ include "tempro.fullname" . }}-migrate
+  name: {{ include "tempro.componentName" (dict "ctx" . "role" "migrate") }}
   labels:
     {{- include "tempro.labels" . | nindent 4 }}
     app.kubernetes.io/component: migrate

@@ -1,10 +1,10 @@
 {{- range $role, $cfg := .Values.roles }}
-{{- if and $cfg.enabled $cfg.autoscaling.enabled }}
+{{- if and $cfg.enabled (include "tempro.autoscalingEnabled" (dict "cfg" $cfg)) }}
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
-  name: {{ include "tempro.fullname" $ }}-{{ $role }}
+  name: {{ include "tempro.componentName" (dict "ctx" $ "role" $role) }}
   labels:
     {{- include "tempro.labels" $ | nindent 4 }}
     app.kubernetes.io/component: {{ $role }}
@@ -12,7 +12,7 @@ spec:
   scaleTargetRef:
     apiVersion: apps/v1
     kind: Deployment
-    name: {{ include "tempro.fullname" $ }}-{{ $role }}
+    name: {{ include "tempro.componentName" (dict "ctx" $ "role" $role) }}
   minReplicas: {{ $cfg.autoscaling.minReplicas }}
   maxReplicas: {{ $cfg.autoscaling.maxReplicas }}
   metrics:

@@ -22,10 +22,17 @@ database:
 env:
   TEMPRO_LOG__FORMAT: json
   TEMPRO_LOG__FILTER: info
+  # On SIGTERM tempro turns /readyz unavailable, keeps serving this long so
+  # the endpoint is removed from Services, then drains for at most
+  # TEMPRO_SHUTDOWN__TIMEOUT_SECS (default 20). Keep the sum below
+  # terminationGracePeriodSeconds.
+  TEMPRO_SHUTDOWN__DRAIN_DELAY_SECS: "5"
 
 containerPort: 8080
 
-# One Deployment per role. Same image, different `--role`.
+# One Deployment per role. Same image, different `--role`: each key is passed
+# verbatim, so a single-process setup can disable these four and add a role
+# named `all` (see the README). `autoscaling` is optional per role.
 roles:
   api:
     enabled: true
@@ -76,13 +83,28 @@ migrations:
     requests: { cpu: 50m, memory: 64Mi }
     limits: { memory: 256Mi }
 
+# Created only for roles that run more than one replica (with a single
+# replica a PodDisruptionBudget would block every node drain).
 podDisruptionBudget:
   enabled: true
-  minAvailable: 1
+  maxUnavailable: 1
 
-# "soft" prefers spreading replicas across nodes; "hard" requires it
-# (needs at least as many nodes as replicas).
+# "soft" (default) prefers spreading replicas across nodes and works on a
+# single node. "hard" requires one replica per node: it needs at least as
+# many nodes as replicas, and rollouts then replace pods one at a time
+# (maxUnavailable: 1, maxSurge: 0) instead of surging.
 antiAffinity: soft
+
+# Optional default-deny for incoming traffic. Pods of this release can always
+# reach each other; roles with a Service also accept traffic from the peers in
+# ingressFrom (for example the ingress controller namespace). Kubelet probes
+# come from the node and are allowed by most CNIs; verify on yours.
+networkPolicy:
+  enabled: false
+  ingressFrom: []
+  # - namespaceSelector:
+  #     matchLabels:
+  #       kubernetes.io/metadata.name: ingress
 
 probes:
   liveness:

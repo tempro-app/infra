@@ -29,8 +29,8 @@ infrastructure/
 apps/
 ├── base/
 │   └── tempro/                   # HelmRelease pointing at charts/tempro of this repo
-├── staging/                      # one pod with --role all, 1 PostgreSQL instance
-├── demo/                         # --role all, data reset periodically
+├── staging/                      # single `all` role (--role all), 1 PostgreSQL instance
+├── demo/                         # single `all` role, data reset periodically
 └── production/                   # 2 replicas per role, PostgreSQL primary + replica
 ```
 
@@ -40,6 +40,8 @@ apps/
   cluster. The age private key is never stored in any repository.
 - **Promotion:** staging follows `main`; production follows release tags. A
   new server release opens an automated pull request bumping the image tag.
+- **Single-process environments** (staging, demo) disable the four chart
+  roles and enable one role named `all`, as described in the chart README.
 - **Rollouts** are gradual (`maxUnavailable: 0`). The migration Job runs
   first; migrations are backwards compatible (expand/contract) so old and new
   pods can coexist.

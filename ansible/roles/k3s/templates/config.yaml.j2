@@ -1,10 +1,14 @@
 # Managed by Ansible (role k3s). Do not edit by hand.
 token: "{{ k3s_token }}"
+node-ip: "{{ k3s_node_ip }}"
+{% if k3s_flannel_iface %}
+flannel-iface: "{{ k3s_flannel_iface }}"
+{% endif %}
 {% if k3s_role == 'server' %}
 {% if inventory_hostname == k3s_first_server %}
 cluster-init: true
 {% else %}
-server: "https://{{ hostvars[k3s_first_server].ansible_host }}:{{ k3s_api_port }}"
+server: "https://{{ hostvars[k3s_first_server].k3s_node_ip | default(hostvars[k3s_first_server].ansible_host) }}:{{ k3s_api_port }}"
 {% endif %}
 write-kubeconfig-mode: "0600"
 secrets-encryption: true
@@ -16,5 +20,5 @@ disable:
 {{ arg }}
 {% endfor %}
 {% else %}
-server: "https://{{ hostvars[k3s_first_server].ansible_host }}:{{ k3s_api_port }}"
+server: "https://{{ hostvars[k3s_first_server].k3s_node_ip | default(hostvars[k3s_first_server].ansible_host) }}:{{ k3s_api_port }}"
 {% endif %}

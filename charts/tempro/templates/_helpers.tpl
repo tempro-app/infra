@@ -12,6 +12,36 @@
 {{- end -}}
 {{- end -}}
 
+{{/*
+Name of the resources of one role: "<fullname>-<role>", with the fullname
+truncated so the result never exceeds the 63-character DNS label limit.
+Call with (dict "ctx" $ "role" "api").
+*/}}
+{{- define "tempro.componentName" -}}
+{{- $suffix := printf "-%s" .role -}}
+{{- $prefix := include "tempro.fullname" .ctx | trunc (int (sub 63 (len $suffix))) | trimSuffix "-" -}}
+{{- printf "%s%s" $prefix $suffix -}}
+{{- end -}}
+
+{{/* Whether a role has autoscaling enabled (the map is optional). */}}
+{{- define "tempro.autoscalingEnabled" -}}
+{{- if dig "autoscaling" "enabled" false .cfg -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Minimum number of replicas a role runs with: minReplicas with autoscaling,
+otherwise replicas (default 1).
+*/}}
+{{- define "tempro.minReplicas" -}}
+{{- if include "tempro.autoscalingEnabled" . -}}
+{{- dig "autoscaling" "minReplicas" 1 .cfg -}}
+{{- else if hasKey .cfg "replicas" -}}
+{{- .cfg.replicas -}}
+{{- else -}}
+1
+{{- end -}}
+{{- end -}}
+
 {{/* Common labels. */}}
 {{- define "tempro.labels" -}}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}

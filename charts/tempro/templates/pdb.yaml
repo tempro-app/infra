@@ -1,16 +1,17 @@
 {{- if .Values.podDisruptionBudget.enabled }}
 {{- range $role, $cfg := .Values.roles }}
-{{- if $cfg.enabled }}
+{{- /* With a single replica a PDB would block every node drain. */}}
+{{- if and $cfg.enabled (gt (int (include "tempro.minReplicas" (dict "cfg" $cfg))) 1) }}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: {{ include "tempro.fullname" $ }}-{{ $role }}
+  name: {{ include "tempro.componentName" (dict "ctx" $ "role" $role) }}
   labels:
     {{- include "tempro.labels" $ | nindent 4 }}
     app.kubernetes.io/component: {{ $role }}
 spec:
-  minAvailable: {{ $.Values.podDisruptionBudget.minAvailable }}
+  maxUnavailable: {{ $.Values.podDisruptionBudget.maxUnavailable }}
   selector:
     matchLabels:
       {{- include "tempro.selectorLabels" (dict "ctx" $ "role" $role) | nindent 6 }}

@@ -1,23 +1,31 @@
 {{- range $role, $cfg := .Values.roles }}
 {{- if $cfg.enabled }}
+{{- $hard := eq $.Values.antiAffinity "hard" }}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "tempro.fullname" $ }}-{{ $role }}
+  name: {{ include "tempro.componentName" (dict "ctx" $ "role" $role) }}
   labels:
     {{- include "tempro.labels" $ | nindent 4 }}
     app.kubernetes.io/component: {{ $role }}
 spec:
-  {{- if not $cfg.autoscaling.enabled }}
-  replicas: {{ $cfg.replicas }}
+  {{- if not (include "tempro.autoscalingEnabled" (dict "cfg" $cfg)) }}
+  replicas: {{ include "tempro.minReplicas" (dict "cfg" $cfg) }}
   {{- end }}
   revisionHistoryLimit: 5
   strategy:
     type: RollingUpdate
     rollingUpdate:
+      {{- if $hard }}
+      # Hard anti-affinity allows one pod per node, so a surge pod could not
+      # be scheduled when every node already runs one: replace in place.
+      maxUnavailable: 1
+      maxSurge: 0
+      {{- else }}
       maxUnavailable: 0
       maxSurge: 1
+      {{- end }}
   selector:
     matchLabels:
       {{- include "tempro.selectorLabels" (dict "ctx" $ "role" $role) | nindent 6 }}
@@ -44,7 +52,7 @@ spec:
         {{- include "tempro.podSecurityContext" $ | nindent 8 }}
       affinity:
         podAntiAffinity:
-          {{- if eq $.Values.antiAffinity "hard" }}
+          {{- if $hard }}
           requiredDuringSchedulingIgnoredDuringExecution:
             - topologyKey: kubernetes.io/hostname
               labelSelector:
@@ -93,7 +101,7 @@ spec:
             periodSeconds: {{ $.Values.probes.readiness.periodSeconds }}
             failureThreshold: {{ $.Values.probes.readiness.failureThreshold }}
           resources:
-            {{- toYaml $cfg.resources | nindent 12 }}
+            {{- toYaml ($cfg.resources | default dict) | nindent 12 }}
           securityContext:
             {{- include "tempro.containerSecurityContext" $ | nindent 12 }}
           volumeMounts:

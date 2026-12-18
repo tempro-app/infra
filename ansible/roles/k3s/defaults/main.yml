@@ -19,6 +19,13 @@ k3s_install_script_sha256: 9ca7930c31179d83bc13de20078fd8ad3e1ee00875b31f39a7e52
 # Defaults to ansible_host, which is only right when you SSH over the private
 # network.
 k3s_node_ip: "{{ ansible_host }}"
+# Pod and service networks (cluster-cidr / service-cidr, servers only). They
+# come from the base role's variables, which also open them in ufw, so both
+# stay in sync: change base_k3s_pod_cidr / base_k3s_service_cidr in the
+# inventory group_vars, never here. The base role's defaults are not visible
+# in the k3s plays, hence the fallbacks (k3s defaults, same as base's).
+k3s_cluster_cidr: "{{ base_k3s_pod_cidr | default('10.42.0.0/16') }}"
+k3s_service_cidr: "{{ base_k3s_service_cidr | default('10.43.0.0/16') }}"
 # Optional network interface for flannel (for example enp0s6); empty = auto.
 k3s_flannel_iface: ""
 # Components replaced by cluster add-ons managed through Flux.

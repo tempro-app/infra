@@ -11,6 +11,8 @@ cluster-init: true
 server: "https://{{ hostvars[k3s_first_server].k3s_node_ip | default(hostvars[k3s_first_server].ansible_host) }}:{{ k3s_api_port }}"
 {% endif %}
 write-kubeconfig-mode: "0600"
+cluster-cidr: "{{ k3s_cluster_cidr }}"
+service-cidr: "{{ k3s_service_cidr }}"
 secrets-encryption: true
 disable:
 {% for component in k3s_disable %}

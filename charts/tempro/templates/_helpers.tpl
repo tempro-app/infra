@@ -42,6 +42,15 @@ otherwise replicas (default 1).
 {{- end -}}
 {{- end -}}
 
+{{/*
+Maximum number of replicas with autoscaling: maxReplicas, otherwise twice
+the minimum from tempro.minReplicas (so it is never below it).
+*/}}
+{{- define "tempro.maxReplicas" -}}
+{{- $min := int (include "tempro.minReplicas" .) -}}
+{{- dig "autoscaling" "maxReplicas" (mul $min 2) .cfg | int -}}
+{{- end -}}
+
 {{/* Common labels. */}}
 {{- define "tempro.labels" -}}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}

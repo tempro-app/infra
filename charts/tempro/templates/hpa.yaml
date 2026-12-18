@@ -13,14 +13,14 @@ spec:
     apiVersion: apps/v1
     kind: Deployment
     name: {{ include "tempro.componentName" (dict "ctx" $ "role" $role) }}
-  minReplicas: {{ $cfg.autoscaling.minReplicas }}
-  maxReplicas: {{ $cfg.autoscaling.maxReplicas }}
+  minReplicas: {{ include "tempro.minReplicas" (dict "cfg" $cfg) }}
+  maxReplicas: {{ include "tempro.maxReplicas" (dict "cfg" $cfg) }}
   metrics:
     - type: Resource
       resource:
         name: cpu
         target:
           type: Utilization
-          averageUtilization: {{ $cfg.autoscaling.targetCPUUtilizationPercentage }}
+          averageUtilization: {{ dig "autoscaling" "targetCPUUtilizationPercentage" 70 $cfg }}
 {{- end }}
 {{- end }}

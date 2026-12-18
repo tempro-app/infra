@@ -19,6 +19,8 @@ CloudNativePG, Caddy, observability) are deployed by Flux from Git.
 | `k3s_install_script_url` | `install.sh` of the `k3s_version` tag | Installer URL |
 | `k3s_install_script_sha256` | checksum of the default version's `install.sh` | **Update together with `k3s_version`** |
 | `k3s_node_ip` | `ansible_host` | Private node address (inside `base_cluster_cidr`), used for `node-ip` and to join |
+| `k3s_cluster_cidr` | `base_k3s_pod_cidr` (`10.42.0.0/16`) | Pod network (`cluster-cidr`). Change `base_k3s_pod_cidr` in group_vars instead, so ufw allows the same range |
+| `k3s_service_cidr` | `base_k3s_service_cidr` (`10.43.0.0/16`) | Service network (`service-cidr`). Change `base_k3s_service_cidr` in group_vars instead |
 | `k3s_flannel_iface` | `""` | Network interface for flannel; empty = auto |
 | `k3s_api_port` | `6443` | Kubernetes API port of the servers |
 | `k3s_token` | `""` | **Required**, >= 32 chars, from the encrypted private inventory |

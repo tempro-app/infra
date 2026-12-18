@@ -3,6 +3,10 @@
 base_timezone: Etc/UTC
 base_admin_ssh_allowed_cidrs:
   - 198.51.100.0/24 # VPN / bastion range (documentation range, RFC 5737)
+# k3s pod and service networks: opened in ufw (base) and used as
+# cluster-cidr / service-cidr (k3s). Define them once, here.
+base_k3s_pod_cidr: 10.42.0.0/16
+base_k3s_service_cidr: 10.43.0.0/16
 k3s_version: v1.33.4+k3s1
 # Oracle Cloud Ubuntu images: remove their catch-all iptables REJECT rules.
 base_oracle_cloud_iptables_cleanup: false

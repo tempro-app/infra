@@ -5,8 +5,10 @@ base_timezone: Etc/UTC
 base_admin_ssh_allowed_cidrs: []
 # Private network of the cluster nodes, allowed to reach k3s ports.
 base_cluster_cidr: 10.0.0.0/16
-# k3s pod and service networks (k3s defaults). Required by k3s when ufw is enabled:
-# https://docs.k3s.io/installation/requirements. Keep in sync with cluster-cidr/service-cidr.
+# k3s pod and service networks (k3s defaults), allowed through ufw as k3s
+# requires: https://docs.k3s.io/installation/requirements. The k3s role also
+# uses them for cluster-cidr / service-cidr: override them in the inventory
+# group_vars (visible to every play), not as role vars.
 base_k3s_pod_cidr: 10.42.0.0/16
 base_k3s_service_cidr: 10.43.0.0/16
 # Public ports opened to everyone (ingress through the load balancer).

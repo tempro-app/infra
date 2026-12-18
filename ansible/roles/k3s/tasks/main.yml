@@ -45,6 +45,13 @@
   changed_when: false
   failed_when: false
 
+# Exact token from "k3s version v1.33.4+k3s1 (...)": a substring check would
+# treat v1.33.4+k3s10 as v1.33.4+k3s1. Empty when k3s is not installed.
+- name: Parse the installed k3s version
+  ansible.builtin.set_fact:
+    k3s_installed_version: >-
+      {{ (k3s_installed.stdout | default('') | regex_search('k3s version (\\S+)', '\\1') or ['']) | first }}
+
 # Installs k3s, or upgrades it in place when k3s_version changed. Servers run
 # with serial: 1 in the playbook, so the control plane keeps its quorum.
 - name: Install or upgrade k3s
@@ -53,7 +60,7 @@
   environment:
     INSTALL_K3S_VERSION: "{{ k3s_version }}"
     INSTALL_K3S_SKIP_START: "false"
-  when: k3s_installed.rc != 0 or k3s_version not in k3s_installed.stdout
+  when: k3s_installed.rc != 0 or k3s_installed_version != k3s_version
   changed_when: true
 
 - name: Ensure k3s is running

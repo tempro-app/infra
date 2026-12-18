@@ -1,0 +1,11 @@
+tempro {{ .Chart.AppVersion }} deployed as release "{{ .Release.Name }}".
+
+Roles:
+{{- range $role, $cfg := .Values.roles }}
+{{- if $cfg.enabled }}
+  - {{ $role }}{{ if $cfg.service }} (service {{ include "tempro.fullname" $ }}-{{ $role }}){{ end }}
+{{- end }}
+{{- end }}
+
+The database URL is read from Secret "{{ .Values.database.existingSecret }}" (key "{{ .Values.database.urlKey }}").
+Expose the api, realtime and hub services through your ingress / reverse proxy.

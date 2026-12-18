@@ -1,0 +1,20 @@
+---
+# Time zone of the node (workloads use their own business time zones).
+base_timezone: Etc/UTC
+# Networks allowed to reach SSH. Keep SSH off the public internet (VPN / bastion).
+base_admin_ssh_allowed_cidrs: []
+# Private network of the cluster nodes, allowed to reach k3s ports.
+base_cluster_cidr: 10.0.0.0/16
+# k3s pod and service networks (k3s defaults). Required by k3s when ufw is enabled:
+# https://docs.k3s.io/installation/requirements. Keep in sync with cluster-cidr/service-cidr.
+base_k3s_pod_cidr: 10.42.0.0/16
+base_k3s_service_cidr: 10.43.0.0/16
+# Public ports opened to everyone (ingress through the load balancer).
+base_public_tcp_ports:
+  - 80
+  - 443
+base_packages:
+  - unattended-upgrades
+  - fail2ban
+  - ufw
+  - chrony

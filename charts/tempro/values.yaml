@@ -1,0 +1,112 @@
+---
+# Default values for the tempro chart.
+# Production values (replicas, hosts, secret names) live in the private repo.
+
+image:
+  repository: ghcr.io/tempro-app/tempro
+  # Defaults to the chart appVersion when empty.
+  tag: ""
+  # Prefer pinning a digest in production: sha256:...
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Existing Secret with the connection string. The chart never creates secrets:
+# provide it with SOPS + Flux or another secret manager.
+database:
+  existingSecret: tempro-database
+  urlKey: database-url
+
+# Extra non-secret environment variables for every role (TEMPRO_*).
+env:
+  TEMPRO_LOG__FORMAT: json
+  TEMPRO_LOG__FILTER: info
+
+containerPort: 8080
+
+# One Deployment per role. Same image, different `--role`.
+roles:
+  api:
+    enabled: true
+    replicas: 2
+    service: true
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { memory: 512Mi }
+    autoscaling:
+      enabled: true
+      minReplicas: 2
+      maxReplicas: 4
+      targetCPUUtilizationPercentage: 70
+  realtime:
+    enabled: true
+    replicas: 2
+    service: true
+    resources:
+      requests: { cpu: 50m, memory: 96Mi }
+      limits: { memory: 384Mi }
+    autoscaling:
+      enabled: false
+  worker:
+    enabled: true
+    replicas: 2
+    service: false
+    resources:
+      requests: { cpu: 50m, memory: 96Mi }
+      limits: { memory: 384Mi }
+    autoscaling:
+      enabled: false
+  hub:
+    enabled: true
+    replicas: 2
+    service: true
+    resources:
+      requests: { cpu: 50m, memory: 96Mi }
+      limits: { memory: 384Mi }
+    autoscaling:
+      enabled: false
+
+# Database migrations run as a Helm hook before install and upgrade.
+migrations:
+  enabled: true
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 256Mi }
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# "soft" prefers spreading replicas across nodes; "hard" requires it
+# (needs at least as many nodes as replicas).
+antiAffinity: soft
+
+probes:
+  liveness:
+    path: /healthz
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    failureThreshold: 3
+  readiness:
+    path: /readyz
+    initialDelaySeconds: 2
+    periodSeconds: 5
+    failureThreshold: 3
+
+service:
+  type: ClusterIP
+  port: 80
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+terminationGracePeriodSeconds: 30

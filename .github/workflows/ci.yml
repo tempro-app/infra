@@ -1,0 +1,53 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  yamllint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pipx run yamllint --strict .
+
+  ansible-lint:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ansible
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install ansible-lint
+        run: pip install ansible-lint
+      - name: Install collections
+        run: ansible-galaxy collection install -r requirements.yml
+      - run: ansible-lint --strict
+
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+      - run: helm lint --strict charts/tempro
+      - name: Render with defaults
+        run: helm template tempro charts/tempro > /dev/null
+      - name: Render single-node variant
+        run: >-
+          helm template tempro charts/tempro
+          --set roles.api.autoscaling.enabled=false
+          --set roles.api.replicas=1 --set roles.realtime.replicas=1
+          --set roles.worker.replicas=1 --set roles.hub.replicas=1
+          --set podDisruptionBudget.enabled=false
+          --set antiAffinity=hard > /dev/null

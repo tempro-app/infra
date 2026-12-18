@@ -1,0 +1,20 @@
+# Managed by Ansible (role k3s). Do not edit by hand.
+token: "{{ k3s_token }}"
+{% if k3s_role == 'server' %}
+{% if inventory_hostname == k3s_first_server %}
+cluster-init: true
+{% else %}
+server: "https://{{ hostvars[k3s_first_server].ansible_host }}:{{ k3s_api_port }}"
+{% endif %}
+write-kubeconfig-mode: "0600"
+secrets-encryption: true
+disable:
+{% for component in k3s_disable %}
+  - {{ component }}
+{% endfor %}
+{% for arg in k3s_extra_server_args %}
+{{ arg }}
+{% endfor %}
+{% else %}
+server: "https://{{ hostvars[k3s_first_server].ansible_host }}:{{ k3s_api_port }}"
+{% endif %}

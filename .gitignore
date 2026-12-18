@@ -1,0 +1,64 @@
+# ---- Secrets and local configuration ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+secrets/
+*.age
+*.vault
+
+# ---- Build outputs and dependencies ----
+target/
+node_modules/
+dist/
+build/
+out/
+coverage/
+.gradle/
+*.apk
+*.aab
+*.msi
+*.msix
+*.log
+
+# ---- OS / editor junk ----
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.fleet/
+
+# ---- AI tooling files (never committed) ----
+.claude/
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+.cursor/
+.cursorrules
+.windsurf/
+.windsurfrules
+.atl/
+.aider*
+.copilot/
+.github/copilot-instructions.md
+skills/
+.engram/
+
+# ---- Infra specific ----
+*.retry
+ansible/inventories/*
+!ansible/inventories/example/
+kubeconfig*
+*.kubeconfig
+charts/*/charts/
+charts/*/Chart.lock
+*.tgz

@@ -1,0 +1,29 @@
+---
+- name: Ensure snapshot directory exists
+  ansible.builtin.file:
+    path: "{{ backups_etcd_snapshot_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Ensure k3s drop-in configuration directory exists
+  ansible.builtin.file:
+    path: /etc/rancher/k3s/config.yaml.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Schedule etcd snapshots
+  ansible.builtin.copy:
+    dest: /etc/rancher/k3s/config.yaml.d/50-backups.yaml
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      # Managed by Ansible (role backups).
+      etcd-snapshot-schedule-cron: "{{ backups_etcd_snapshot_cron }}"
+      etcd-snapshot-retention: {{ backups_etcd_snapshot_retention }}
+      etcd-snapshot-dir: "{{ backups_etcd_snapshot_dir }}"
+  notify: Restart k3s

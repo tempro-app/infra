@@ -1,0 +1,22 @@
+---
+apiVersion: v2
+name: tempro
+description: >-
+  tempro booking platform: one image deployed once per role
+  (api, realtime, worker, hub) plus a migration Job.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.29.0-0"
+license: AGPL-3.0-only
+home: https://github.com/tempro-app
+sources:
+  - https://github.com/tempro-app/server
+  - https://github.com/tempro-app/infra
+keywords:
+  - booking
+  - barbershop
+  - salon
+maintainers:
+  - name: tempro contributors
+    url: https://github.com/tempro-app

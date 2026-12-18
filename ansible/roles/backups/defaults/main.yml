@@ -1,0 +1,5 @@
+---
+# Scheduled etcd snapshots of the k3s control plane (cron syntax, UTC).
+backups_etcd_snapshot_cron: "0 */6 * * *"
+backups_etcd_snapshot_retention: 28
+backups_etcd_snapshot_dir: /var/lib/rancher/k3s/server/db/snapshots

@@ -1,0 +1,21 @@
+{{- range $role, $cfg := .Values.roles }}
+{{- if and $cfg.enabled $cfg.service }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "tempro.fullname" $ }}-{{ $role }}
+  labels:
+    {{- include "tempro.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $role }}
+spec:
+  type: {{ $.Values.service.type }}
+  selector:
+    {{- include "tempro.selectorLabels" (dict "ctx" $ "role" $role) | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $.Values.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}
+{{- end }}

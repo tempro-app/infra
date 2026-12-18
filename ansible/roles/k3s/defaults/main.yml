@@ -1,0 +1,16 @@
+---
+# "server" (control plane + embedded etcd) or "agent".
+k3s_role: server
+# Pin the exact k3s release; upgrade deliberately.
+k3s_version: v1.33.4+k3s1
+# Shared cluster token. REQUIRED: define it in the private, encrypted inventory.
+k3s_token: ""
+# First server initializes the cluster; the rest join it.
+k3s_first_server: "{{ groups['k3s_servers'] | first }}"
+k3s_api_port: 6443
+k3s_install_script_url: https://get.k3s.io
+# Components replaced by cluster add-ons managed through Flux.
+k3s_disable:
+  - traefik
+  - servicelb
+k3s_extra_server_args: []

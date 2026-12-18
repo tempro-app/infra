@@ -1,0 +1,31 @@
+---
+# Prepares the nodes from scratch: hardening, k3s and node-level backups.
+# Workloads (tempro, PostgreSQL, Caddy) are deployed by Flux from Git, not by Ansible.
+- name: Harden every node
+  hosts: k3s_cluster
+  become: true
+  roles:
+    - role: base
+
+- name: Install k3s servers (embedded etcd)
+  hosts: k3s_servers
+  become: true
+  serial: 1
+  roles:
+    - role: k3s
+      vars:
+        k3s_role: server
+
+- name: Install k3s agents
+  hosts: k3s_agents
+  become: true
+  roles:
+    - role: k3s
+      vars:
+        k3s_role: agent
+
+- name: Configure node-level backups
+  hosts: k3s_servers
+  become: true
+  roles:
+    - role: backups

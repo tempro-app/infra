@@ -1,0 +1,6 @@
+---
+# Example values only. Override them in the private inventory.
+base_timezone: Etc/UTC
+base_admin_ssh_allowed_cidrs:
+  - 198.51.100.0/24 # VPN / bastion range (documentation range, RFC 5737)
+k3s_version: v1.33.4+k3s1

@@ -119,3 +119,139 @@ setup() {
   grep -qx $'\tadmin 127.0.0.1:2019' "$BIN_DIR/../caddy/Caddyfile"
   ! grep -rq "localhost:2019" "$BIN_DIR" "$BIN_DIR/../caddy/Caddyfile"
 }
+
+@test "redact_secrets replaces both database passwords" {
+  run redact_secrets <<< "a owner-secret-value b server-secret-value"
+  [ "$status" -eq 0 ]
+  [ "$output" = "    a [redacted] b [redacted]" ]
+}
+
+@test "redact_secrets suppresses the dump when a password cannot be read" {
+  sed -i '/^TEMPRO_APP_DB_PASSWORD=/d' "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "STATEMENT: ALTER ROLE tempro_server PASSWORD 'leaked-value' owner-secret-value"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"leaked-value"* ]]
+  [[ "$output" != *"owner-secret-value"* ]]
+  [[ "$output" == *"suppressed"* ]]
+}
+
+@test "redact_secrets drops Caddy access log lines and counts them" {
+  input='{"level":"info","logger":"http.log.access.log0","msg":"handled request","request":{"remote_ip":"203.0.113.7"}}
+{"level":"error","logger":"tls","msg":"could not get certificate"}'
+
+  run redact_secrets <<< "$input"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"203.0.113.7"* ]]
+  [[ "$output" == *"could not get certificate"* ]]
+  [[ "$output" == *"1 access log line(s) omitted"* ]]
+}
+
+@test "redact_secrets leaves no fragment when one password contains the other" {
+  sed -i '/^TEMPRO_APP_DB_PASSWORD=/d' "$TEMPRO_ENV_FILE"
+  echo 'TEMPRO_APP_DB_PASSWORD=pre-owner-secret-value-post' >> "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "x pre-owner-secret-value-post y owner-secret-value"
+  [ "$output" = "    x [redacted] y [redacted]" ]
+}
+
+# Any env line env_value reads differently from docker compose yields a value
+# outside the preflight character set, so the dump must be suppressed.
+assert_misread_value_suppresses() {
+  sed -i '/^TEMPRO_APP_DB_PASSWORD=/d' "$TEMPRO_ENV_FILE"
+  printf '%s\n' "$1" >> "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "STATEMENT: PASSWORD 'server-secret-value'"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"server-secret-value"* ]]
+  [[ "$output" == *"suppressed"* ]]
+}
+
+@test "redact_secrets suppresses the dump on an inline comment" {
+  assert_misread_value_suppresses 'TEMPRO_APP_DB_PASSWORD=server-secret-value # rotated'
+}
+
+@test "redact_secrets suppresses the dump on an export prefix" {
+  assert_misread_value_suppresses 'export TEMPRO_APP_DB_PASSWORD=server-secret-value'
+}
+
+@test "redact_secrets suppresses the dump on trailing whitespace or CR" {
+  assert_misread_value_suppresses 'TEMPRO_APP_DB_PASSWORD=server-secret-value '
+  assert_misread_value_suppresses $'TEMPRO_APP_DB_PASSWORD=server-secret-value\r'
+}
+
+@test "redact_secrets suppresses the dump on a quoted value with a comment" {
+  assert_misread_value_suppresses 'TEMPRO_APP_DB_PASSWORD="server-secret-value" # rotated'
+}
+
+@test "redact_secrets suppresses the dump when the env file is missing" {
+  rm -f "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "owner-secret-value"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"owner-secret-value"* ]]
+  [[ "$output" == *"suppressed"* ]]
+}
+
+# The valid line stays; a later line that docker compose would also read
+# (and that wins) must suppress the dump.
+assert_conflicting_line_suppresses() {
+  printf '%s\n' "$1" >> "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "STATEMENT: PASSWORD 'other-secret-value'"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"other-secret-value"* ]]
+  [[ "$output" == *"suppressed"* ]]
+}
+
+@test "redact_secrets suppresses the dump on a later export duplicate" {
+  assert_conflicting_line_suppresses 'export TEMPRO_APP_DB_PASSWORD=other-secret-value'
+}
+
+@test "redact_secrets suppresses the dump on a later indented duplicate" {
+  assert_conflicting_line_suppresses '  TEMPRO_APP_DB_PASSWORD = other-secret-value'
+}
+
+@test "redact_secrets suppresses the dump on a multi-line quoted value" {
+  sed -i '/^TEMPRO_APP_DB_PASSWORD=/d' "$TEMPRO_ENV_FILE"
+  printf '%s\n%s\n' 'TEMPRO_APP_DB_PASSWORD="server-secret' 'value-rest"' >> "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "server-secret value-rest"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"value-rest"* ]]
+  [[ "$output" == *"suppressed"* ]]
+}
+
+@test "redact_secrets suppresses the dump when a password is set in the environment" {
+  export POSTGRES_PASSWORD=env-override-value
+
+  run redact_secrets <<< "env-override-value"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"env-override-value"* ]]
+  [[ "$output" == *"suppressed"* ]]
+}
+
+@test "redact_secrets still redacts a plain file with matching single quotes" {
+  sed -i '/^TEMPRO_APP_DB_PASSWORD=/d' "$TEMPRO_ENV_FILE"
+  echo "TEMPRO_APP_DB_PASSWORD='server-secret-value'" >> "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "x server-secret-value"
+  [ "$output" = "    x [redacted]" ]
+}
+
+@test "redact_secrets suppresses the dump on a later YAML-style duplicate" {
+  assert_conflicting_line_suppresses 'TEMPRO_APP_DB_PASSWORD: other-secret-value'
+}
+
+@test "redact_secrets suppresses the dump on a duplicated owner password" {
+  assert_conflicting_line_suppresses 'export POSTGRES_PASSWORD=other-secret-value'
+}
+
+@test "redact_secrets suppresses the dump on an unopened trailing quote" {
+  sed -i '/^TEMPRO_APP_DB_PASSWORD=/d' "$TEMPRO_ENV_FILE"
+  echo 'TEMPRO_APP_DB_PASSWORD=server-secret-value"' >> "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "server-secret-value"
+  [[ "$output" != *"server-secret-value"* ]]
+  [[ "$output" == *"suppressed"* ]]
+}

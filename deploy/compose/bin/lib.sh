@@ -310,7 +310,101 @@ live_slot() {
 }
 
 dump_slot_logs() {
-  docker logs --tail 50 "tempro-$1" 2>&1 | sed 's/^/    /' >&2 || true
+  docker logs --tail 50 "tempro-$1" 2>&1 | redact_secrets >&2 || true
+}
+
+# True for a non-empty value made only of postgres-preflight's characters.
+is_redactable_secret() {
+  [[ "$1" =~ ^[A-Za-z0-9._~-]+$ ]]
+}
+
+# True when env_value reads $1 exactly as docker compose would: the key is
+# not set in the process environment (compose would prefer it), the env file
+# assigns it on exactly one line in any form compose accepts (optional
+# indentation, export prefix, spaces around = or the KEY: value form), a
+# quoted value closes on that same line, and no unquoted value ends in a quote
+# (env_value would strip it, compose would not).
+secret_source_is_unambiguous() {
+  local key="$1" line raw
+  [ -z "${!key+set}" ] || return 1
+  [ -r "$TEMPRO_ENV_FILE" ] || return 1
+  [ "$(grep -cE "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*[=:]" "$TEMPRO_ENV_FILE")" = 1 ] || return 1
+  line="$(grep -E "^${key}=" "$TEMPRO_ENV_FILE")" || return 1
+  raw="${line#*=}"
+  case "$raw" in
+    \"*) [ "${#raw}" -ge 2 ] && [ "${raw: -1}" = '"' ] ;;
+    \'*) [ "${#raw}" -ge 2 ] && [ "${raw: -1}" = "'" ] ;;
+    *\" | *\') return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# Indents stdin for the log and replaces every literal occurrence of the
+# database passwords with [redacted]: PostgreSQL prints the text of a failing
+# statement (log_min_error_statement), and roles.sql's ALTER ROLE carries
+# TEMPRO_APP_DB_PASSWORD. Pure bash matching, so no character of a value is
+# treated as a pattern; the longer value goes first, so one password inside
+# the other cannot leave a fragment behind.
+#
+# Fails closed: when either password cannot be read, or does not have the
+# only shape postgres-preflight lets through (A-Za-z0-9._~-), nothing is
+# printed. env_value is not docker compose's parser; an inline comment, an
+# export prefix, trailing whitespace or a CR makes the two disagree, and each
+# of those leaves a character outside that set (or an empty value). A second
+# assignment, a multi-line quoted value or an override from the process
+# environment is caught by secret_source_is_unambiguous.
+# Caddy access log lines (client IPs, request paths) are dropped and counted.
+redact_secrets() {
+  local line secret owner app omitted=0
+  owner="$(env_value POSTGRES_PASSWORD)"
+  app="$(env_value TEMPRO_APP_DB_PASSWORD)"
+  if ! secret_source_is_unambiguous POSTGRES_PASSWORD || ! secret_source_is_unambiguous TEMPRO_APP_DB_PASSWORD ||
+    ! is_redactable_secret "$owner" || ! is_redactable_secret "$app"; then
+    cat > /dev/null
+    printf '    %s\n' "(output suppressed: the database passwords to redact could not be read from $TEMPRO_ENV_FILE as plain KEY=value lines)"
+    return 0
+  fi
+  local -a secrets=("$owner" "$app")
+  [ "${#app}" -le "${#owner}" ] || secrets=("$app" "$owner")
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *'"logger":"http.log.access'*)
+        omitted=$((omitted + 1))
+        continue
+        ;;
+    esac
+    for secret in "${secrets[@]}"; do
+      line="${line//"$secret"/[redacted]}"
+    done
+    printf '    %s\n' "$line"
+  done
+  [ "$omitted" -eq 0 ] || printf '    %s\n' "($omitted access log line(s) omitted)"
+}
+
+# Last log lines of every core container, for a failed core start, through
+# redact_secrets.
+dump_core_logs() {
+  local container
+  for container in tempro-postgres-preflight tempro-postgres-datadir "$POSTGRES_CONTAINER" tempro-postgres-roles "$CADDY_CONTAINER"; do
+    log "$container:"
+    docker logs --tail 50 "$container" 2>&1 | redact_secrets >&2 || true
+  done
+  dump_postgres_context
+}
+
+# How PostgreSQL runs and what its data directory looks like on the host,
+# seen through a throwaway container of the same image (no SSH needed).
+dump_postgres_context() {
+  local image
+  log "$POSTGRES_CONTAINER runtime:"
+  docker inspect -f 'user={{.Config.User}} userns={{.HostConfig.UsernsMode}} capdrop={{.HostConfig.CapDrop}} secopt={{.HostConfig.SecurityOpt}} mounts={{json .Mounts}}' \
+    "$POSTGRES_CONTAINER" 2>&1 | redact_secrets >&2 || true
+  docker info -f 'security={{.SecurityOptions}} driver={{.Driver}}' 2>&1 | redact_secrets >&2 || true
+  image="$(docker inspect -f '{{.Config.Image}}' "$POSTGRES_CONTAINER" 2> /dev/null || true)"
+  [ -n "$image" ] || return 0
+  log "data directory on the host:"
+  docker run --rm --network none --entrypoint sh -v "${TEMPRO_DATA_DIR:-/data}:/d:ro" "$image" \
+    -c 'id; ls -land /d /d/postgres; ls -lan /d/postgres' 2>&1 | redact_secrets >&2 || true
 }
 
 # ---- Caddy upstream ------------------------------------------------------------

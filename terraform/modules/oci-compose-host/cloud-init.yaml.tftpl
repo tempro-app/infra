@@ -189,7 +189,9 @@ write_files:
       install -d -m 0755 -o deploy -g deploy /opt/tempro /opt/tempro/releases
       install -d -m 0750 -o deploy -g deploy /data/tempro /data/tempro/state /data/backups
       install -d -m 0750 -o 65532 -g 65532 /data/app
-      install -d -m 0700 /data/postgres /data/caddy /data/caddy/data /data/caddy/config
+      # uid 70 = postgres in postgres:*-alpine (it must traverse the mount root).
+      install -d -m 0700 -o 70 -g 70 /data/postgres
+      install -d -m 0700 /data/caddy /data/caddy/data /data/caddy/config
       ln -sfn /data/tempro/state /opt/tempro/state
 
 runcmd:

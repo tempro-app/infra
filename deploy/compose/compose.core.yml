@@ -40,12 +40,29 @@ services:
         done
         [ "$$POSTGRES_PASSWORD" != "$$TEMPRO_APP_DB_PASSWORD" ] || fail "TEMPRO_APP_DB_PASSWORD must differ from POSTGRES_PASSWORD"
 
+  # The image's entrypoint chowns only PGDATA (18/docker), never the mount
+  # root, and then drops to the postgres user (uid 70), which must traverse
+  # it. Owning the root as uid 70 (0700, like the image's own directory) on
+  # every start fixes hosts whose cloud-init created it as root. Idempotent.
+  postgres-datadir:
+    <<: *hardening
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    container_name: tempro-postgres-datadir
+    restart: "no"
+    network_mode: none
+    cap_add: [CHOWN, FOWNER]
+    volumes:
+      - ${TEMPRO_DATA_DIR:-/data}/postgres:/var/lib/postgresql
+    entrypoint: ["sh", "-c", "chown 70:70 /var/lib/postgresql && chmod 0700 /var/lib/postgresql"]
+
   postgres:
     image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
     container_name: tempro-postgres
     restart: unless-stopped
     depends_on:
       postgres-preflight:
+        condition: service_completed_successfully
+      postgres-datadir:
         condition: service_completed_successfully
     environment:
       POSTGRES_USER: tempro

@@ -321,18 +321,20 @@ is_redactable_secret() {
 # True when env_value reads $1 exactly as docker compose would: the key is
 # not set in the process environment (compose would prefer it), the env file
 # assigns it on exactly one line in any form compose accepts (optional
-# indentation, export prefix, spaces around =), and a quoted value closes on
-# that same line.
+# indentation, export prefix, spaces around = or the KEY: value form), a
+# quoted value closes on that same line, and no unquoted value ends in a quote
+# (env_value would strip it, compose would not).
 secret_source_is_unambiguous() {
   local key="$1" line raw
   [ -z "${!key+set}" ] || return 1
   [ -r "$TEMPRO_ENV_FILE" ] || return 1
-  [ "$(grep -cE "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=" "$TEMPRO_ENV_FILE")" = 1 ] || return 1
+  [ "$(grep -cE "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*[=:]" "$TEMPRO_ENV_FILE")" = 1 ] || return 1
   line="$(grep -E "^${key}=" "$TEMPRO_ENV_FILE")" || return 1
   raw="${line#*=}"
   case "$raw" in
     \"*) [ "${#raw}" -ge 2 ] && [ "${raw: -1}" = '"' ] ;;
     \'*) [ "${#raw}" -ge 2 ] && [ "${raw: -1}" = "'" ] ;;
+    *\" | *\') return 1 ;;
     *) return 0 ;;
   esac
 }

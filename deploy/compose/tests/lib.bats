@@ -238,3 +238,20 @@ assert_conflicting_line_suppresses() {
   run redact_secrets <<< "x server-secret-value"
   [ "$output" = "    x [redacted]" ]
 }
+
+@test "redact_secrets suppresses the dump on a later YAML-style duplicate" {
+  assert_conflicting_line_suppresses 'TEMPRO_APP_DB_PASSWORD: other-secret-value'
+}
+
+@test "redact_secrets suppresses the dump on a duplicated owner password" {
+  assert_conflicting_line_suppresses 'export POSTGRES_PASSWORD=other-secret-value'
+}
+
+@test "redact_secrets suppresses the dump on an unopened trailing quote" {
+  sed -i '/^TEMPRO_APP_DB_PASSWORD=/d' "$TEMPRO_ENV_FILE"
+  echo 'TEMPRO_APP_DB_PASSWORD=server-secret-value"' >> "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "server-secret-value"
+  [[ "$output" != *"server-secret-value"* ]]
+  [[ "$output" == *"suppressed"* ]]
+}

@@ -125,3 +125,16 @@ setup() {
   up_line="$(grep -n 'up -d --remove-orphans' "$STUB_LOG" | cut -d: -f1)"
   [ -n "$up_line" ]
 }
+
+@test "the core failure dump never prints a secret from the env file" {
+  chmod 0600 "$TEMPRO_ENV_FILE"
+  export STUB_CORE_UNHEALTHY=1
+  export STUB_LOGS_TEXT="STATEMENT: ALTER ROLE tempro_server PASSWORD 'server-secret-value' owner-secret-value"
+
+  run bash "$BIN_DIR/bootstrap-core.sh"
+  [ "$status" -eq 11 ]
+  [[ "$output" == *"STATEMENT: ALTER ROLE"* ]]
+  [[ "$output" != *"server-secret-value"* ]]
+  [[ "$output" != *"owner-secret-value"* ]]
+  [[ "$output" == *"PASSWORD '[redacted]' [redacted]"* ]]
+}

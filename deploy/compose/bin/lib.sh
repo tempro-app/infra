@@ -310,16 +310,35 @@ live_slot() {
 }
 
 dump_slot_logs() {
-  docker logs --tail 50 "tempro-$1" 2>&1 | sed 's/^/    /' >&2 || true
+  docker logs --tail 50 "tempro-$1" 2>&1 | redact_secrets >&2 || true
 }
 
-# Last log lines of every core container, for a failed core start. None of
-# them logs a secret: preflight names a bad setting, never its value.
+# Indents stdin for the log and replaces every literal occurrence of the
+# database passwords with [redacted]: PostgreSQL prints the text of a failing
+# statement (log_min_error_statement), and roles.sql's ALTER ROLE carries
+# TEMPRO_APP_DB_PASSWORD. Pure bash matching, so no character of a value is
+# treated as a pattern.
+redact_secrets() {
+  local line secret
+  local -a secrets=()
+  for secret in "$(env_value POSTGRES_PASSWORD)" "$(env_value TEMPRO_APP_DB_PASSWORD)"; do
+    [ -n "$secret" ] && secrets+=("$secret")
+  done
+  while IFS= read -r line || [ -n "$line" ]; do
+    for secret in "${secrets[@]}"; do
+      line="${line//"$secret"/[redacted]}"
+    done
+    printf '    %s\n' "$line"
+  done
+}
+
+# Last log lines of every core container, for a failed core start, with the
+# database passwords redacted.
 dump_core_logs() {
   local container
   for container in tempro-postgres-preflight tempro-postgres-datadir "$POSTGRES_CONTAINER" tempro-postgres-roles "$CADDY_CONTAINER"; do
     log "$container:"
-    docker logs --tail 50 "$container" 2>&1 | sed 's/^/    /' >&2 || true
+    docker logs --tail 50 "$container" 2>&1 | redact_secrets >&2 || true
   done
   dump_postgres_context
 }
@@ -330,13 +349,13 @@ dump_postgres_context() {
   local image
   log "$POSTGRES_CONTAINER runtime:"
   docker inspect -f 'user={{.Config.User}} userns={{.HostConfig.UsernsMode}} capdrop={{.HostConfig.CapDrop}} secopt={{.HostConfig.SecurityOpt}} mounts={{json .Mounts}}' \
-    "$POSTGRES_CONTAINER" 2>&1 | sed 's/^/    /' >&2 || true
-  docker info -f 'security={{.SecurityOptions}} driver={{.Driver}}' 2>&1 | sed 's/^/    /' >&2 || true
+    "$POSTGRES_CONTAINER" 2>&1 | redact_secrets >&2 || true
+  docker info -f 'security={{.SecurityOptions}} driver={{.Driver}}' 2>&1 | redact_secrets >&2 || true
   image="$(docker inspect -f '{{.Config.Image}}' "$POSTGRES_CONTAINER" 2> /dev/null || true)"
   [ -n "$image" ] || return 0
   log "data directory on the host:"
   docker run --rm --network none --entrypoint sh -v "${TEMPRO_DATA_DIR:-/data}:/d:ro" "$image" \
-    -c 'id; ls -land /d /d/postgres; ls -lan /d/postgres' 2>&1 | sed 's/^/    /' >&2 || true
+    -c 'id; ls -land /d /d/postgres; ls -lan /d/postgres' 2>&1 | redact_secrets >&2 || true
 }
 
 # ---- Caddy upstream ------------------------------------------------------------

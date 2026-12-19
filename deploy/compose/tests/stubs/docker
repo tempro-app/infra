@@ -10,6 +10,7 @@
 #   STUB_CORE_UNHEALTHY  when set, postgres never becomes healthy
 #   STUB_ROLES_EXIT      exit code reported for the postgres-roles container
 #   STUB_CADDY_DOWN      when set, the Caddy admin API is unreachable
+#   STUB_LOGS_TEXT       what `docker logs` prints (default "stub log line")
 # A successful `caddy reload` copies upstream.caddy to $STUB_CADDY_LOADED,
 # which models the config Caddy holds in memory (the admin API returns it;
 # before any reload it falls back to the file on disk).
@@ -59,6 +60,6 @@ case "$args" in
   inspect*Running*) echo "true"; exit 0 ;;
   inspect*Config.Image*) echo "postgres:stub"; exit 0 ;;
   inspect*) exit 0 ;;
-  logs*) echo "stub log line"; exit 0 ;;
+  logs*) echo "${STUB_LOGS_TEXT:-stub log line}"; exit 0 ;;
   *) exit 0 ;;
 esac

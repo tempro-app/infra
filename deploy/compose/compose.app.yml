@@ -1,0 +1,68 @@
+---
+# One tempro app slot. Run once per slot with its own project name:
+#
+#   TEMPRO_SLOT=blue TEMPRO_IMAGE=ghcr.io/tempro-app/tempro@sha256:... \
+#     docker compose -p tempro-blue -f compose.app.yml --env-file /opt/tempro/.env up -d app
+#
+# bin/deploy.sh and bin/rollback.sh do this; do not run it by hand. Caddy
+# reaches the slot at tempro-<slot>:8080 on the shared "tempro" network.
+# Migrations never run on start: the one-shot `migrate` service runs them
+# before the slot starts.
+
+x-app: &app
+  image: ${TEMPRO_IMAGE:?TEMPRO_IMAGE must be an image@sha256 digest}
+  read_only: true
+  user: "65532:65532"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp"]
+  volumes:
+    - ${TEMPRO_DATA_DIR:-/data}/app:/data
+
+services:
+  app:
+    <<: *app
+    container_name: tempro-${TEMPRO_SLOT:?TEMPRO_SLOT must be blue or green}
+    command: ["serve", "--role", "all"]
+    restart: unless-stopped
+    environment:
+      # Requests: tempro_server, a non-owner member of tempro_app without
+      # superuser or BYPASSRLS, so row-level security applies.
+      TEMPRO_DATABASE_URL: "postgres://tempro_server:${TEMPRO_APP_DB_PASSWORD:-}@postgres:5432/tempro"
+      TEMPRO_MIGRATE_ON_START: "false"
+      TEMPRO_LOG__FILTER: ${TEMPRO_LOG__FILTER:-info}
+      TEMPRO_LOG__FORMAT: json
+      # On SIGTERM /readyz turns 503 for the drain delay (Caddy's active health
+      # check stops routing to the slot), then in-flight requests get the
+      # timeout to finish.
+      TEMPRO_SHUTDOWN__DRAIN_DELAY_SECS: ${TEMPRO_SHUTDOWN__DRAIN_DELAY_SECS:-5}
+      TEMPRO_SHUTDOWN__TIMEOUT_SECS: ${TEMPRO_SHUTDOWN__TIMEOUT_SECS:-20}
+    # Must exceed drain delay + timeout (5 + 20 by default) by at least 5 s;
+    # bin/deploy.sh refuses to deploy otherwise.
+    stop_grace_period: ${TEMPRO_STOP_GRACE_SECS:-40}s
+    networks:
+      tempro:
+        aliases: ["tempro-${TEMPRO_SLOT}"]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 2g
+
+  # One-shot: applies pending migrations as the schema owner, then exits.
+  migrate:
+    <<: *app
+    command: ["migrate"]
+    restart: "no"
+    profiles: [migrate]
+    environment:
+      TEMPRO_DATABASE_URL: "postgres://tempro_server:${TEMPRO_APP_DB_PASSWORD:-}@postgres:5432/tempro"
+      TEMPRO_MIGRATION_DATABASE_URL: "postgres://tempro:${POSTGRES_PASSWORD:-}@postgres:5432/tempro"
+      TEMPRO_LOG__FILTER: ${TEMPRO_LOG__FILTER:-info}
+      TEMPRO_LOG__FORMAT: json
+    networks: [tempro]
+
+networks:
+  tempro:
+    name: tempro
+    external: true

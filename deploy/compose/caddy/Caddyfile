@@ -1,0 +1,34 @@
+# Caddy configuration of the production Compose bundle.
+#
+# bin/bootstrap-core.sh installs this file as state/caddy/Caddyfile, mounted
+# with upstream.caddy at /etc/caddy. The site imports upstream.caddy, which
+# bin/deploy.sh and bin/rollback.sh rewrite atomically and apply with
+# `caddy reload` to switch traffic between the blue and green slots. Before
+# the first deploy it holds a 503 maintenance response.
+{
+	email {$TEMPRO_ACME_EMAIL}
+	# The admin API listens inside the container only (reload, config checks).
+	admin 127.0.0.1:2019
+}
+
+{$TEMPRO_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		# HTTPS only for a year; not includeSubDomains (sslip.io or a shared
+		# domain may serve other hosts).
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "SAMEORIGIN"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	log {
+		output stdout
+		format json
+	}
+
+	import /etc/caddy/upstream.caddy
+}

@@ -3,8 +3,12 @@
 Infrastructure as code for [tempro](https://github.com/tempro-app), an
 open-source (AGPL-3.0) booking platform for hair salons and barbershops.
 
-> **Status: early development.** Nothing here has been applied to a real
-> cluster yet.
+> **Status: early development.** Nothing here has been applied yet.
+
+Production starts on **one Oracle Cloud Always Free VM running Docker
+Compose** with blue-green deploys (`terraform/` and `deploy/compose/`). The
+Kubernetes pieces (`ansible/`, `charts/`, `clusters/`) are the **later
+phase**, for when one host is no longer enough.
 
 This public repository contains reusable building blocks. It is useful for the
 official cloud and for anyone who wants to run tempro on their own
@@ -15,9 +19,11 @@ a private repository.
 
 | Path | Purpose |
 |---|---|
-| `ansible/` | Node preparation below Kubernetes: roles `base` (hardening), `k3s` (cluster install) and `backups` (etcd snapshots); playbook `playbooks/site.yml`; example inventory with documentation-only IPs |
-| `charts/tempro/` | Helm chart: one Deployment per role (`api`, `realtime`, `worker`, `hub`) from the same image, migration Job hook, PDBs, anti-affinity, probes, optional NetworkPolicy |
-| `clusters/` | Description of the Flux (GitOps) layout used by the private repository |
+| `terraform/modules/oci-compose-host/` | Terraform module: one Always Free A1 VM on OCI with network, NSG, persistent `/data` block volume, reserved IP and hardened cloud-init (Docker + Compose); `terraform test` suite with a mocked provider |
+| `deploy/compose/` | Production Compose bundle for that host: PostgreSQL + Caddy core stack, one project per app slot, and the blue-green `deploy`/`rollback`/`finalize`/`status` scripts with bats tests |
+| `ansible/` *(later phase)* | Node preparation below Kubernetes: roles `base` (hardening), `k3s` (cluster install) and `backups` (etcd snapshots); playbook `playbooks/site.yml`; example inventory with documentation-only IPs |
+| `charts/tempro/` *(later phase)* | Helm chart: one Deployment per role (`api`, `realtime`, `worker`, `hub`) from the same image, migration Job hook, PDBs, anti-affinity, probes, optional NetworkPolicy |
+| `clusters/` *(later phase)* | Description of the Flux (GitOps) layout used by the private repository |
 
 Self-hosting a single instance does not need any of this: use the Docker
 Compose file from the [server](https://github.com/tempro-app/server)
@@ -41,6 +47,12 @@ ansible-playbook -i ../../infra-private/inventories/prod/hosts.yml playbooks/sit
 ## Running checks
 
 ```sh
+# OCI module (mocked provider, no credentials)
+(cd terraform/modules/oci-compose-host && terraform init -backend=false && terraform test)
+# Compose bundle
+(cd deploy/compose && docker run --rm -v "$PWD:/code" -w /code bats/bats:1.14.0 tests)
+(cd deploy/compose && docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.12.0 -x -P bin bin/*.sh)
+
 yamllint .
 (cd ansible && ansible-lint)
 helm lint --strict charts/tempro

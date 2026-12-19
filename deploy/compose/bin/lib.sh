@@ -313,6 +313,32 @@ dump_slot_logs() {
   docker logs --tail 50 "tempro-$1" 2>&1 | sed 's/^/    /' >&2 || true
 }
 
+# Last log lines of every core container, for a failed core start. None of
+# them logs a secret: preflight names a bad setting, never its value.
+dump_core_logs() {
+  local container
+  for container in tempro-postgres-preflight tempro-postgres-datadir "$POSTGRES_CONTAINER" tempro-postgres-roles "$CADDY_CONTAINER"; do
+    log "$container:"
+    docker logs --tail 50 "$container" 2>&1 | sed 's/^/    /' >&2 || true
+  done
+  dump_postgres_context
+}
+
+# How PostgreSQL runs and what its data directory looks like on the host,
+# seen through a throwaway container of the same image (no SSH needed).
+dump_postgres_context() {
+  local image
+  log "$POSTGRES_CONTAINER runtime:"
+  docker inspect -f 'user={{.Config.User}} userns={{.HostConfig.UsernsMode}} capdrop={{.HostConfig.CapDrop}} secopt={{.HostConfig.SecurityOpt}} mounts={{json .Mounts}}' \
+    "$POSTGRES_CONTAINER" 2>&1 | sed 's/^/    /' >&2 || true
+  docker info -f 'security={{.SecurityOptions}} driver={{.Driver}}' 2>&1 | sed 's/^/    /' >&2 || true
+  image="$(docker inspect -f '{{.Config.Image}}' "$POSTGRES_CONTAINER" 2> /dev/null || true)"
+  [ -n "$image" ] || return 0
+  log "data directory on the host:"
+  docker run --rm --network none --entrypoint sh -v "${TEMPRO_DATA_DIR:-/data}:/d:ro" "$image" \
+    -c 'id; ls -land /d /d/postgres; ls -lan /d/postgres' 2>&1 | sed 's/^/    /' >&2 || true
+}
+
 # ---- Caddy upstream ------------------------------------------------------------
 
 upstream_file() {

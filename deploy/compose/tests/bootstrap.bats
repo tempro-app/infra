@@ -57,6 +57,30 @@ setup() {
   [ "$status" -eq 11 ]
 }
 
+@test "prints the core container logs when PostgreSQL never becomes healthy" {
+  chmod 0600 "$TEMPRO_ENV_FILE"
+  export STUB_CORE_UNHEALTHY=1
+
+  run bash "$BIN_DIR/bootstrap-core.sh"
+  [ "$status" -eq 11 ]
+  assert_called "docker logs --tail 50 tempro-postgres"
+  [[ "$output" == *"tempro-postgres:"*"stub log line"* ]]
+  assert_called "docker inspect -f"
+  assert_called "ls -land /d /d/postgres"
+}
+
+@test "prints the core container logs when compose up fails" {
+  chmod 0600 "$TEMPRO_ENV_FILE"
+  export STUB_UP_RC=1
+
+  run bash "$BIN_DIR/bootstrap-core.sh"
+  [ "$status" -eq 11 ]
+  assert_called "docker logs --tail 50 tempro-postgres-preflight"
+  assert_called "docker logs --tail 50 tempro-postgres"
+  assert_called "docker logs --tail 50 tempro-caddy"
+  [[ "$output" == *"stub log line"* ]]
+}
+
 @test "fails when the role setup fails" {
   chmod 0600 "$TEMPRO_ENV_FILE"
   export STUB_ROLES_EXIT=1

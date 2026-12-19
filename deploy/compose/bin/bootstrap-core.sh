@@ -53,9 +53,15 @@ main() {
   fi
 
   log "starting the core stack"
-  compose_core up -d --remove-orphans || die "$EXIT_CORE" "docker compose up of the core stack failed"
+  if ! compose_core up -d --remove-orphans; then
+    dump_core_logs
+    die "$EXIT_CORE" "docker compose up of the core stack failed"
+  fi
 
-  wait_postgres_healthy || die "$EXIT_CORE" "PostgreSQL did not become healthy"
+  if ! wait_postgres_healthy; then
+    dump_core_logs
+    die "$EXIT_CORE" "PostgreSQL did not become healthy"
+  fi
 
   # The one-shot role setup runs on every `up`; wait for it to finish.
   docker wait tempro-postgres-roles > /dev/null 2>&1 || true

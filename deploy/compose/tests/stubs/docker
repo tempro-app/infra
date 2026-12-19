@@ -57,6 +57,7 @@ case "$args" in
   inspect*Health*) [ -n "${STUB_CORE_UNHEALTHY:-}" ] && echo "starting" || echo "healthy"; exit 0 ;;
   inspect*ExitCode*) echo "${STUB_ROLES_EXIT:-0}"; exit 0 ;;
   inspect*Running*) echo "true"; exit 0 ;;
+  inspect*Config.Image*) echo "postgres:stub"; exit 0 ;;
   inspect*) exit 0 ;;
   logs*) echo "stub log line"; exit 0 ;;
   *) exit 0 ;;

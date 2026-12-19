@@ -318,6 +318,25 @@ is_redactable_secret() {
   [[ "$1" =~ ^[A-Za-z0-9._~-]+$ ]]
 }
 
+# True when env_value reads $1 exactly as docker compose would: the key is
+# not set in the process environment (compose would prefer it), the env file
+# assigns it on exactly one line in any form compose accepts (optional
+# indentation, export prefix, spaces around =), and a quoted value closes on
+# that same line.
+secret_source_is_unambiguous() {
+  local key="$1" line raw
+  [ -z "${!key+set}" ] || return 1
+  [ -r "$TEMPRO_ENV_FILE" ] || return 1
+  [ "$(grep -cE "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=" "$TEMPRO_ENV_FILE")" = 1 ] || return 1
+  line="$(grep -E "^${key}=" "$TEMPRO_ENV_FILE")" || return 1
+  raw="${line#*=}"
+  case "$raw" in
+    \"*) [ "${#raw}" -ge 2 ] && [ "${raw: -1}" = '"' ] ;;
+    \'*) [ "${#raw}" -ge 2 ] && [ "${raw: -1}" = "'" ] ;;
+    *) return 0 ;;
+  esac
+}
+
 # Indents stdin for the log and replaces every literal occurrence of the
 # database passwords with [redacted]: PostgreSQL prints the text of a failing
 # statement (log_min_error_statement), and roles.sql's ALTER ROLE carries
@@ -329,13 +348,16 @@ is_redactable_secret() {
 # only shape postgres-preflight lets through (A-Za-z0-9._~-), nothing is
 # printed. env_value is not docker compose's parser; an inline comment, an
 # export prefix, trailing whitespace or a CR makes the two disagree, and each
-# of those leaves a character outside that set (or an empty value).
+# of those leaves a character outside that set (or an empty value). A second
+# assignment, a multi-line quoted value or an override from the process
+# environment is caught by secret_source_is_unambiguous.
 # Caddy access log lines (client IPs, request paths) are dropped and counted.
 redact_secrets() {
   local line secret owner app omitted=0
   owner="$(env_value POSTGRES_PASSWORD)"
   app="$(env_value TEMPRO_APP_DB_PASSWORD)"
-  if ! is_redactable_secret "$owner" || ! is_redactable_secret "$app"; then
+  if ! secret_source_is_unambiguous POSTGRES_PASSWORD || ! secret_source_is_unambiguous TEMPRO_APP_DB_PASSWORD ||
+    ! is_redactable_secret "$owner" || ! is_redactable_secret "$app"; then
     cat > /dev/null
     printf '    %s\n' "(output suppressed: the database passwords to redact could not be read from $TEMPRO_ENV_FILE as plain KEY=value lines)"
     return 0

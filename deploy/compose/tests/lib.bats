@@ -148,6 +148,7 @@ setup() {
 }
 
 @test "redact_secrets leaves no fragment when one password contains the other" {
+  sed -i '/^TEMPRO_APP_DB_PASSWORD=/d' "$TEMPRO_ENV_FILE"
   echo 'TEMPRO_APP_DB_PASSWORD=pre-owner-secret-value-post' >> "$TEMPRO_ENV_FILE"
 
   run redact_secrets <<< "x pre-owner-secret-value-post y owner-secret-value"
@@ -190,4 +191,50 @@ assert_misread_value_suppresses() {
   [ "$status" -eq 0 ]
   [[ "$output" != *"owner-secret-value"* ]]
   [[ "$output" == *"suppressed"* ]]
+}
+
+# The valid line stays; a later line that docker compose would also read
+# (and that wins) must suppress the dump.
+assert_conflicting_line_suppresses() {
+  printf '%s\n' "$1" >> "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "STATEMENT: PASSWORD 'other-secret-value'"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"other-secret-value"* ]]
+  [[ "$output" == *"suppressed"* ]]
+}
+
+@test "redact_secrets suppresses the dump on a later export duplicate" {
+  assert_conflicting_line_suppresses 'export TEMPRO_APP_DB_PASSWORD=other-secret-value'
+}
+
+@test "redact_secrets suppresses the dump on a later indented duplicate" {
+  assert_conflicting_line_suppresses '  TEMPRO_APP_DB_PASSWORD = other-secret-value'
+}
+
+@test "redact_secrets suppresses the dump on a multi-line quoted value" {
+  sed -i '/^TEMPRO_APP_DB_PASSWORD=/d' "$TEMPRO_ENV_FILE"
+  printf '%s\n%s\n' 'TEMPRO_APP_DB_PASSWORD="server-secret' 'value-rest"' >> "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "server-secret value-rest"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"value-rest"* ]]
+  [[ "$output" == *"suppressed"* ]]
+}
+
+@test "redact_secrets suppresses the dump when a password is set in the environment" {
+  export POSTGRES_PASSWORD=env-override-value
+
+  run redact_secrets <<< "env-override-value"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"env-override-value"* ]]
+  [[ "$output" == *"suppressed"* ]]
+}
+
+@test "redact_secrets still redacts a plain file with matching single quotes" {
+  sed -i '/^TEMPRO_APP_DB_PASSWORD=/d' "$TEMPRO_ENV_FILE"
+  echo "TEMPRO_APP_DB_PASSWORD='server-secret-value'" >> "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "x server-secret-value"
+  [ "$output" = "    x [redacted]" ]
 }

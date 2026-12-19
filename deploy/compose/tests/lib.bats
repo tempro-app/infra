@@ -153,3 +153,41 @@ setup() {
   run redact_secrets <<< "x pre-owner-secret-value-post y owner-secret-value"
   [ "$output" = "    x [redacted] y [redacted]" ]
 }
+
+# Any env line env_value reads differently from docker compose yields a value
+# outside the preflight character set, so the dump must be suppressed.
+assert_misread_value_suppresses() {
+  sed -i '/^TEMPRO_APP_DB_PASSWORD=/d' "$TEMPRO_ENV_FILE"
+  printf '%s\n' "$1" >> "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "STATEMENT: PASSWORD 'server-secret-value'"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"server-secret-value"* ]]
+  [[ "$output" == *"suppressed"* ]]
+}
+
+@test "redact_secrets suppresses the dump on an inline comment" {
+  assert_misread_value_suppresses 'TEMPRO_APP_DB_PASSWORD=server-secret-value # rotated'
+}
+
+@test "redact_secrets suppresses the dump on an export prefix" {
+  assert_misread_value_suppresses 'export TEMPRO_APP_DB_PASSWORD=server-secret-value'
+}
+
+@test "redact_secrets suppresses the dump on trailing whitespace or CR" {
+  assert_misread_value_suppresses 'TEMPRO_APP_DB_PASSWORD=server-secret-value '
+  assert_misread_value_suppresses $'TEMPRO_APP_DB_PASSWORD=server-secret-value\r'
+}
+
+@test "redact_secrets suppresses the dump on a quoted value with a comment" {
+  assert_misread_value_suppresses 'TEMPRO_APP_DB_PASSWORD="server-secret-value" # rotated'
+}
+
+@test "redact_secrets suppresses the dump when the env file is missing" {
+  rm -f "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "owner-secret-value"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"owner-secret-value"* ]]
+  [[ "$output" == *"suppressed"* ]]
+}

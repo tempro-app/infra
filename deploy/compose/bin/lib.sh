@@ -313,6 +313,11 @@ dump_slot_logs() {
   docker logs --tail 50 "tempro-$1" 2>&1 | redact_secrets >&2 || true
 }
 
+# True for a non-empty value made only of postgres-preflight's characters.
+is_redactable_secret() {
+  [[ "$1" =~ ^[A-Za-z0-9._~-]+$ ]]
+}
+
 # Indents stdin for the log and replaces every literal occurrence of the
 # database passwords with [redacted]: PostgreSQL prints the text of a failing
 # statement (log_min_error_statement), and roles.sql's ALTER ROLE carries
@@ -320,15 +325,19 @@ dump_slot_logs() {
 # treated as a pattern; the longer value goes first, so one password inside
 # the other cannot leave a fragment behind.
 #
-# Fails closed: when either password cannot be read, nothing is printed.
+# Fails closed: when either password cannot be read, or does not have the
+# only shape postgres-preflight lets through (A-Za-z0-9._~-), nothing is
+# printed. env_value is not docker compose's parser; an inline comment, an
+# export prefix, trailing whitespace or a CR makes the two disagree, and each
+# of those leaves a character outside that set (or an empty value).
 # Caddy access log lines (client IPs, request paths) are dropped and counted.
 redact_secrets() {
   local line secret owner app omitted=0
   owner="$(env_value POSTGRES_PASSWORD)"
   app="$(env_value TEMPRO_APP_DB_PASSWORD)"
-  if [ -z "$owner" ] || [ -z "$app" ]; then
+  if ! is_redactable_secret "$owner" || ! is_redactable_secret "$app"; then
     cat > /dev/null
-    printf '    %s\n' "(output suppressed: the database passwords to redact could not be read from $TEMPRO_ENV_FILE)"
+    printf '    %s\n' "(output suppressed: the database passwords to redact could not be read from $TEMPRO_ENV_FILE as plain KEY=value lines)"
     return 0
   fi
   local -a secrets=("$owner" "$app")

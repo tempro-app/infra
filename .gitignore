@@ -64,3 +64,12 @@ kubeconfig*
 charts/*/charts/
 charts/*/Chart.lock
 *.tgz
+
+# ---- Terraform ----
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+# Reusable modules do not commit provider locks (root modules do).
+terraform/modules/**/.terraform.lock.hcl

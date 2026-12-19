@@ -1,0 +1,121 @@
+#!/usr/bin/env bats
+# Pure helpers of bin/lib.sh
+
+load test_helper
+
+setup() {
+  setup_env
+  # shellcheck source=../bin/lib.sh
+  source "$BIN_DIR/lib.sh"
+}
+
+@test "the other slot of blue is green and vice versa" {
+  [ "$(other_slot blue)" = "green" ]
+  [ "$(other_slot green)" = "blue" ]
+}
+
+@test "the first deploy targets blue" {
+  [ "$(other_slot none)" = "blue" ]
+}
+
+@test "the active slot defaults to none" {
+  [ "$(active_slot)" = "none" ]
+}
+
+@test "a corrupt active slot is an error" {
+  mkdir -p "$TEMPRO_STATE_DIR"
+  echo purple > "$TEMPRO_STATE_DIR/active"
+  run active_slot
+  [ "$status" -ne 0 ]
+}
+
+@test "accepts digest references only" {
+  is_digest_ref "$(image_ref 1)"
+  is_digest_ref "ghcr.io/tempro-app/tempro:edge@sha256:$(printf '%064d' 7)"
+  ! is_digest_ref "ghcr.io/tempro-app/tempro:edge"
+  ! is_digest_ref "ghcr.io/tempro-app/tempro@sha256:abc"
+  ! is_digest_ref "ghcr.io/tempro-app/tempro@sha256:$(printf '%064d' 1) ; rm -rf /"
+  ! is_digest_ref ""
+}
+
+@test "the upstream checks /readyz actively and retries during switches" {
+  out="$(render_upstream green)"
+  [[ "$out" == *"reverse_proxy tempro-green:8080"* ]]
+  [[ "$out" == *"health_uri /readyz"* ]]
+  [[ "$out" == *"lb_try_duration"* ]]
+}
+
+@test "reads single values from the env file without exposing the rest" {
+  [ "$(env_value TEMPRO_DOMAIN)" = "tempro.example.test" ]
+  [ -z "$(env_value MISSING_KEY)" ]
+}
+
+@test "reads quoted values from the env file" {
+  echo 'TEMPRO_ACME_EMAIL="quoted@example.test"' >> "$TEMPRO_ENV_FILE"
+  [ "$(env_value TEMPRO_ACME_EMAIL)" = "quoted@example.test" ]
+}
+
+@test "write_atomic leaves files Caddy (another uid, no capabilities) can read" {
+  umask 077
+  ensure_state_dirs
+  render_upstream blue | write_atomic "$(upstream_file)"
+  [ "$(stat -c %a "$(upstream_file)")" = "644" ]
+  [ "$(stat -c %a "$TEMPRO_STATE_DIR/caddy")" = "755" ]
+}
+
+@test "write_atomic takes an explicit mode and leaves no temp file behind" {
+  mkdir -p "$TEMPRO_STATE_DIR"
+  echo value | write_atomic "$TEMPRO_STATE_DIR/file" 0600
+  [ "$(stat -c %a "$TEMPRO_STATE_DIR/file")" = "600" ]
+  [ "$(ls "$TEMPRO_STATE_DIR")" = "file" ]
+}
+
+@test "write_atomic refuses empty input and keeps the old file" {
+  mkdir -p "$TEMPRO_STATE_DIR"
+  echo old > "$TEMPRO_STATE_DIR/file"
+  run write_atomic "$TEMPRO_STATE_DIR/file" < /dev/null
+  [ "$status" -ne 0 ]
+  [ "$(cat "$TEMPRO_STATE_DIR/file")" = "old" ]
+  [ "$(ls "$TEMPRO_STATE_DIR")" = "file" ]
+}
+
+@test "switch_upstream fails without reloading when the upstream cannot be written" {
+  ensure_state_dirs
+  render_upstream blue > "$(upstream_file)"
+  mv() { return 1; }
+
+  run switch_upstream green
+  [ "$status" -eq 1 ]
+  [[ "$(cat "$(upstream_file)")" == *"tempro-blue:8080"* ]]
+  refute_called "caddy reload"
+}
+
+@test "switch_upstream fails without reloading when the backup cannot be taken" {
+  ensure_state_dirs
+  render_upstream blue > "$(upstream_file)"
+  cp() { return 1; }
+
+  run switch_upstream green
+  [ "$status" -eq 1 ]
+  [[ "$(cat "$(upstream_file)")" == *"tempro-blue:8080"* ]]
+  refute_called "caddy reload"
+}
+
+@test "the live slot comes from Caddy, and from the file while Caddy is down" {
+  ensure_state_dirs
+  render_upstream blue > "$(upstream_file)"
+  seed_loaded green
+  [ "$(live_slot)" = "green" ]
+  export STUB_CADDY_DOWN=1
+  [ "$(live_slot)" = "blue" ]
+  render_maintenance > "$(upstream_file)"
+  [ "$(live_slot)" = "maintenance" ]
+}
+
+@test "the admin API client and bind use 127.0.0.1, never localhost (::1 first)" {
+  seed_active blue "$(image_ref 1)"
+  [ "$(live_slot)" = "blue" ]
+  assert_called "wget -q -T 3 -O - http://127.0.0.1:2019/config/"
+  grep -qx $'\tadmin 127.0.0.1:2019' "$BIN_DIR/../caddy/Caddyfile"
+  ! grep -rq "localhost:2019" "$BIN_DIR" "$BIN_DIR/../caddy/Caddyfile"
+}

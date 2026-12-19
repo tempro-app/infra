@@ -10,3 +10,14 @@ updates:
     directory: /
     schedule:
       interval: weekly
+
+  - package-ecosystem: terraform
+    directory: /terraform/modules/oci-compose-host
+    schedule:
+      interval: weekly
+
+  # Image digests pinned in the production Compose bundle (PostgreSQL, Caddy).
+  - package-ecosystem: docker-compose
+    directory: /deploy/compose
+    schedule:
+      interval: weekly

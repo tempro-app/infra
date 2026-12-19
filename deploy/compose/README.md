@@ -1,0 +1,99 @@
+# Production Compose bundle (single host, blue-green)
+
+Runs tempro on one host (the `oci-compose-host` Terraform module) with Docker
+Compose and zero-downtime blue-green deploys. The private repository's GitHub
+Actions upload this directory to a fresh `/opt/tempro/releases/<stamp>`,
+point the `/opt/tempro/bundle` symlink at it with a rename, and drive the
+scripts over SSH; nothing here is run by hand in normal operation.
+
+```
+Internet ──► Caddy (tempro-core) ──► tempro-blue  or  tempro-green ──► PostgreSQL (tempro-core)
+   state/caddy/{Caddyfile,upstream.caddy}       (compose.app.yml, one project per slot)
+   mounted read-only at /etc/caddy
+```
+
+| File | Purpose |
+|---|---|
+| `compose.core.yml` | PostgreSQL 18 (data on `/data/postgres`), password preflight, role setup (`postgres/roles.sql`, vendored from the server repo), Caddy; creates the shared `tempro` network |
+| `compose.app.yml` | One app slot (`TEMPRO_SLOT=blue|green`, image pinned by digest), plus the one-shot `migrate` service |
+| `caddy/Caddyfile` | TLS for `TEMPRO_DOMAIN` with Let's Encrypt, security headers, `import` of the generated upstream; installed into `state/caddy/` by `bootstrap-core.sh` |
+| `bin/bootstrap-core.sh` | Idempotent start/update of the core stack |
+| `bin/deploy.sh <image@sha256:…>` | Blue-green deploy with automatic rollback |
+| `bin/rollback.sh` | Back to the previous slot and image |
+| `bin/finalize.sh` | After the soak period: stop (not remove) the previous slot |
+| `bin/status.sh` | Active/previous slot, images, health, last events |
+| `env.example` | Settings expected in `/opt/tempro/.env` (mode 0600) |
+
+## Deploy flow
+
+1. Only `image@sha256:<digest>` references are accepted; drain delay +
+   shutdown timeout + 5 s must fit `TEMPRO_STOP_GRACE_SECS`; `/data` must be
+   a mountpoint. Lock (`flock`), then reconcile an interrupted switch (below).
+2. Target = the slot that is not active (`blue` on the first deploy); never
+   the slot Caddy actually serves.
+3. `docker pull`; `pg_dump -Fc` to `/data/backups`, mode 0600 (not on the
+   first deploy; refused below `TEMPRO_BACKUP_MIN_FREE_MB`, default 2048, of
+   free space; newest `TEMPRO_BACKUP_KEEP`, default 14, are kept).
+4. Migrations in a one-shot container as the schema owner. Failure → abort,
+   traffic untouched.
+5. Start the target slot (`TEMPRO_MIGRATE_ON_START=false`), wait for `/readyz`
+   and smoke-test `/healthz` and `/readyz` from inside the Docker network.
+6. Write `state/pending`, rewrite `upstream.caddy` atomically and `caddy reload` (Caddy validates and
+   keeps the old config on error). Caddy's active health check on `/readyz`
+   and `lb_try_duration` hold requests during the switch.
+7. Verify through Caddy with TLS on the real domain and that the loaded
+   config points at the target. Failure → route back to the previous slot
+   (or the maintenance page on a first deploy), stop the target, exit 20.
+8. Record the state (`active` is the commit point, then `previous`,
+   `history.log`; `pending` is removed). The previous slot keeps running
+   until `finalize.sh`, so a rollback during the soak period is instant.
+
+### Interrupted runs
+
+`deploy.sh` and `rollback.sh` trap INT, TERM, HUP and PIPE. Without a tty a
+dropped SSH session (CI job cancelled, runner lost) reaches the script as
+SIGPIPE on its next log line; any of these after the switch routes traffic
+back (deploy: exit 20, rollback: exit 30). A run killed outright (SIGKILL,
+reboot) leaves `state/pending`; the next `deploy.sh`, `rollback.sh` or
+`bootstrap-core.sh` compares it with the config Caddy actually serves (admin
+API; the upstream file while Caddy is stopped): before the commit point the
+switch is undone, after it the commit is completed. Without `pending`, the
+state and Caddy must agree, or the scripts stop with exit 21 instead of
+guessing. This is why the workflow runs the scripts over plain `ssh`
+(no `nohup`/`setsid`).
+
+Exit codes are listed at the top of `bin/lib.sh` (10: failed before the
+switch, traffic untouched; 20: rolled back automatically; 21: rollback failed
+too, manual action needed).
+
+**Rollback never touches the database schema.** Migrations must follow the
+expand/contract rule: a release may only add what the previous release can
+ignore, and removes things one release later. The pre-deploy dump is the
+disaster-restore point.
+
+## Host layout
+
+```
+/opt/tempro/bundle -> releases/<stamp>/  this directory (swapped on every deploy)
+/opt/tempro/.env      settings and secrets (0600, written by CI)
+/opt/tempro/state ->  /data/tempro/state (survives instance replacement)
+/data/postgres        PostgreSQL data
+/data/backups         pre-deploy dumps
+/data/caddy/          certificates and Caddy state
+/data/app             the app's /data (shared by both slots)
+```
+
+## Tests
+
+```sh
+docker run --rm -v "$PWD:/code" -w /code bats/bats:1.14.0 tests
+docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.12.0 -x -P bin bin/*.sh tests/stubs/* tests/test_helper.bash
+```
+
+The bats tests run the real scripts with `docker`, `curl` and `sleep` replaced
+by stubs (`tests/stubs`): slot selection, digest validation, the first-deploy
+path, no switch when migrations or readiness fail, automatic rollback after a
+failed post-switch check, interrupted switches (signals and crashes),
+`/data` mount and stop-grace preconditions, file modes Caddy can read, state
+and history updates, backup retention and free space, locking and
+secret-free output.

@@ -1,0 +1,538 @@
+# shellcheck shell=bash
+# Shared helpers of the tempro blue-green deploy scripts. Sourced, not run.
+#
+# Host layout (overridable through the environment, which the tests use):
+#   TEMPRO_HOME       /opt/tempro               the .env file lives here
+#   TEMPRO_STATE_DIR  $TEMPRO_HOME/state        on the /data volume (symlink)
+#     active            slot serving traffic (blue|green); absent before the
+#                       first successful deploy. Writing it is the commit
+#                       point of a deploy or rollback.
+#     previous          slot that served before it (kept for rollback)
+#     pending           tab-separated `op target image from from_image` of a
+#                       switch in flight; written before Caddy is switched and
+#                       removed once it is committed or undone
+#     images/<slot>     image reference (by digest) last started in <slot>
+#     history.log       one tab-separated line per deploy/rollback/finalize
+#     caddy/            mounted read-only at /etc/caddy in the Caddy container:
+#       Caddyfile       installed from the bundle by bootstrap-core.sh
+#       upstream.caddy  reverse_proxy snippet the Caddyfile imports
+#   TEMPRO_BACKUP_DIR /data/backups             pre-deploy pg_dump files
+#   TEMPRO_DATA_MOUNT /data                     must be a mountpoint
+#
+# Interrupted runs: the scripts that switch traffic trap INT, TERM, HUP and
+# PIPE (a dropped SSH session without a tty shows up as SIGPIPE on the next
+# log line) and undo a switch in flight. A run killed outright (SIGKILL,
+# reboot) leaves `pending` behind; the next deploy, rollback or bootstrap
+# reconciles it against the config Caddy actually serves before doing
+# anything else, so a half-done switch is never mistaken for the state.
+#
+# Exit codes shared by the scripts:
+#   0  success
+#   2  usage or configuration error (nothing was changed)
+#   3  another deploy/rollback holds the lock
+#   4  nothing to roll back
+#   5  active slot unhealthy: finalize refused (previous slot kept running)
+#   10 failed before the traffic switch: traffic untouched
+#   11 core stack (PostgreSQL, roles, Caddy) not healthy
+#   20 failed after the switch: traffic rolled back automatically
+#   21 failed after the switch and the automatic rollback failed too (page!)
+#   21 also: the state and Caddy disagree (manual action, see status.sh)
+#   30 rollback failed: traffic still on the slot it was on
+
+set -Eeuo pipefail
+
+# Used by the scripts that source this file.
+# shellcheck disable=SC2034
+readonly EXIT_USAGE=2 EXIT_LOCKED=3 EXIT_NOTHING_TO_ROLL_BACK=4 EXIT_ACTIVE_UNHEALTHY=5
+# shellcheck disable=SC2034
+readonly EXIT_PRE_SWITCH=10 EXIT_CORE=11 EXIT_ROLLED_BACK=20 EXIT_ROLLBACK_FAILED=21
+# shellcheck disable=SC2034
+readonly EXIT_MANUAL_ROLLBACK_FAILED=30
+
+BUNDLE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TEMPRO_HOME="${TEMPRO_HOME:-/opt/tempro}"
+TEMPRO_STATE_DIR="${TEMPRO_STATE_DIR:-$TEMPRO_HOME/state}"
+TEMPRO_BACKUP_DIR="${TEMPRO_BACKUP_DIR:-/data/backups}"
+TEMPRO_ENV_FILE="${TEMPRO_ENV_FILE:-$TEMPRO_HOME/.env}"
+TEMPRO_BACKUP_KEEP="${TEMPRO_BACKUP_KEEP:-14}"
+TEMPRO_READY_ATTEMPTS="${TEMPRO_READY_ATTEMPTS:-60}"
+TEMPRO_VERIFY_ATTEMPTS="${TEMPRO_VERIFY_ATTEMPTS:-30}"
+TEMPRO_POLL_INTERVAL="${TEMPRO_POLL_INTERVAL:-2}"
+TEMPRO_DATA_MOUNT="${TEMPRO_DATA_MOUNT:-/data}"
+# The pre-deploy dump is refused (before the switch) below this much free space.
+TEMPRO_BACKUP_MIN_FREE_MB="${TEMPRO_BACKUP_MIN_FREE_MB:-2048}"
+
+readonly CADDY_CONTAINER=tempro-caddy
+readonly POSTGRES_CONTAINER=tempro-postgres
+readonly APP_PORT=8080
+
+# ---- Logging -------------------------------------------------------------------
+
+# Never fails: after a dropped SSH session stderr is a broken pipe, and a
+# failing log line must not abort an undo in progress.
+log() {
+  printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2 2> /dev/null || true
+}
+
+die() {
+  local code="$1"
+  shift
+  log "ERROR: $*"
+  exit "$code"
+}
+
+# ---- Validation ----------------------------------------------------------------
+
+# True for registry/repository[:tag]@sha256:<64 hex>, the only form deployed.
+is_digest_ref() {
+  [[ "${1:-}" =~ ^[a-z0-9]([a-z0-9._/-]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]([a-z0-9._-]*[a-z0-9])?)*(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?@sha256:[0-9a-f]{64}$ ]]
+}
+
+is_slot() {
+  [[ "${1:-}" == blue || "${1:-}" == green ]]
+}
+
+# ---- Env file ------------------------------------------------------------------
+
+# Prints the value of one KEY from the env file (last one wins, surrounding
+# quotes removed). Never sources the file, so no secret enters the shell.
+env_value() {
+  local key="$1" line value
+  [ -r "$TEMPRO_ENV_FILE" ] || return 0
+  line="$(grep -E "^${key}=" "$TEMPRO_ENV_FILE" | tail -n1 || true)"
+  value="${line#*=}"
+  value="${value%\"}"
+  value="${value#\"}"
+  value="${value%\'}"
+  value="${value#\'}"
+  printf '%s' "$value"
+}
+
+domain() {
+  local value
+  value="$(env_value TEMPRO_DOMAIN)"
+  [ -n "$value" ] || die "$EXIT_USAGE" "TEMPRO_DOMAIN is not set in $TEMPRO_ENV_FILE"
+  printf '%s' "$value"
+}
+
+# ---- State ---------------------------------------------------------------------
+
+# The Caddy container runs as root without capabilities (no DAC override), so
+# it reads caddy/ through the "other" permission bits only.
+ensure_state_dirs() {
+  mkdir -p "$TEMPRO_STATE_DIR/images" "$TEMPRO_STATE_DIR/caddy" "$TEMPRO_BACKUP_DIR" &&
+    chmod 0755 "$TEMPRO_STATE_DIR/caddy"
+}
+
+# Writes stdin to a file atomically (temp file in the same dir + rename) with
+# an explicit mode, 0644 by default: mktemp creates 0600 files, which Caddy
+# could not read. No state file holds a secret. Refuses empty input and
+# returns non-zero on any failure, leaving the old file in place; callers
+# often run in `if`/`||` context, where `set -e` does not apply.
+write_atomic() {
+  local target="$1" mode="${2:-0644}" tmp
+  tmp="$(mktemp "$target.XXXXXX")" || {
+    log "ERROR: cannot create a temp file next to $target"
+    return 1
+  }
+  if ! cat > "$tmp" || [ ! -s "$tmp" ] || ! chmod "$mode" "$tmp" || ! mv -f "$tmp" "$target"; then
+    rm -f "$tmp"
+    log "ERROR: could not write $target"
+    return 1
+  fi
+}
+
+read_state() {
+  local file="$TEMPRO_STATE_DIR/$1"
+  if [ -s "$file" ]; then
+    head -n1 "$file"
+  fi
+}
+
+active_slot() {
+  local slot
+  slot="$(read_state active)"
+  if [ -z "$slot" ]; then
+    echo none
+    return 0
+  fi
+  is_slot "$slot" || die "$EXIT_USAGE" "corrupt state: active slot '$slot'"
+  echo "$slot"
+}
+
+previous_slot() {
+  local slot
+  slot="$(read_state previous)"
+  if [ -n "$slot" ] && ! is_slot "$slot"; then
+    die "$EXIT_USAGE" "corrupt state: previous slot '$slot'"
+  fi
+  printf '%s' "$slot"
+}
+
+slot_image() {
+  read_state "images/$1"
+}
+
+other_slot() {
+  case "$1" in
+    blue) echo green ;;
+    green | none) echo blue ;;
+    *) die "$EXIT_USAGE" "unknown slot '$1'" ;;
+  esac
+}
+
+# history.log columns: time action slot image from_slot from_image result
+record_history() {
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$@" \
+    >> "$TEMPRO_STATE_DIR/history.log"
+}
+
+# ---- Host preconditions ---------------------------------------------------------
+
+# PostgreSQL, the dumps and this state must never land on the boot volume.
+require_data_mount() {
+  mountpoint -q "$TEMPRO_DATA_MOUNT" ||
+    die "$EXIT_USAGE" "$TEMPRO_DATA_MOUNT is not mounted: refusing to run (see RUNBOOK)"
+}
+
+# ---- Locking -------------------------------------------------------------------
+
+# Serializes deploy, rollback and finalize on this host. The lock is released
+# when the process exits.
+acquire_lock() {
+  require_data_mount
+  ensure_state_dirs
+  exec 9> "$TEMPRO_STATE_DIR/deploy.lock"
+  flock -n 9 || die "$EXIT_LOCKED" "another deploy, rollback or finalize is running"
+}
+
+# ---- Docker Compose ------------------------------------------------------------
+
+# Runs docker compose for one app slot. The project name and container alias
+# are derived from the slot; the image comes from the caller.
+compose_app() {
+  local slot="$1" image="$2"
+  shift 2
+  TEMPRO_SLOT="$slot" TEMPRO_IMAGE="$image" docker compose \
+    -p "tempro-$slot" \
+    -f "$BUNDLE_DIR/compose.app.yml" \
+    --env-file "$TEMPRO_ENV_FILE" \
+    "$@"
+}
+
+compose_core() {
+  docker compose \
+    -p tempro-core \
+    -f "$BUNDLE_DIR/compose.core.yml" \
+    --env-file "$TEMPRO_ENV_FILE" \
+    "$@"
+}
+
+stop_slot() {
+  local slot="$1" image
+  image="$(slot_image "$slot")"
+  log "stopping slot $slot (kept for a later start)"
+  compose_app "$slot" "${image:-unused}" stop app || log "WARN: could not stop slot $slot"
+}
+
+# ---- Probes --------------------------------------------------------------------
+
+# One HTTP GET from inside the Docker network (through the Caddy container).
+probe_internal() {
+  local slot="$1" path="$2"
+  docker exec "$CADDY_CONTAINER" wget -q -T 3 -O /dev/null "http://tempro-$slot:$APP_PORT$path" > /dev/null 2>&1
+}
+
+wait_ready() {
+  local slot="$1" attempt
+  for ((attempt = 1; attempt <= TEMPRO_READY_ATTEMPTS; attempt++)); do
+    if probe_internal "$slot" /readyz; then
+      log "slot $slot is ready (attempt $attempt)"
+      return 0
+    fi
+    sleep "$TEMPRO_POLL_INTERVAL"
+  done
+  log "slot $slot did not become ready after $TEMPRO_READY_ATTEMPTS attempts"
+  return 1
+}
+
+# Checks run against the new slot directly, before it receives traffic.
+smoke_test() {
+  local slot="$1" path
+  for path in /healthz /readyz; do
+    probe_internal "$slot" "$path" || {
+      log "smoke test failed: GET $path on slot $slot"
+      return 1
+    }
+  done
+  log "smoke tests passed on slot $slot"
+}
+
+# Verifies through Caddy, with TLS on the real domain, that the app answers and
+# that the loaded config points at the expected slot (or the maintenance page).
+verify_via_caddy() {
+  local slot="$1" host attempt
+  host="$(domain)"
+  for ((attempt = 1; attempt <= TEMPRO_VERIFY_ATTEMPTS; attempt++)); do
+    if caddy_points_to "$slot" &&
+      curl -fsS -o /dev/null --max-time 5 --resolve "$host:443:127.0.0.1" "https://$host/readyz" 2> /dev/null; then
+      log "verified https://$host/readyz through Caddy on slot $slot"
+      return 0
+    fi
+    sleep "$TEMPRO_POLL_INTERVAL"
+  done
+  log "verification through Caddy failed for slot $slot"
+  return 1
+}
+
+# The config Caddy holds in memory (JSON), from its admin API.
+caddy_config() {
+  docker exec "$CADDY_CONTAINER" wget -q -T 3 -O - http://127.0.0.1:2019/config/ 2> /dev/null
+}
+
+caddy_points_to() {
+  local config
+  config="$(caddy_config)" || return 1
+  grep -q "tempro-$1:$APP_PORT" <<< "$config"
+}
+
+# Where traffic goes: blue, green or maintenance. Caddy's loaded config is the
+# source of truth; while its admin API is unreachable (Caddy stopped), the
+# upstream file it will load on start.
+live_slot() {
+  local config
+  config="$(caddy_config)" || config="$(cat "$(upstream_file)" 2> /dev/null || true)"
+  case "$config" in
+    *"tempro-blue:$APP_PORT"*) echo blue ;;
+    *"tempro-green:$APP_PORT"*) echo green ;;
+    *) echo maintenance ;;
+  esac
+}
+
+dump_slot_logs() {
+  docker logs --tail 50 "tempro-$1" 2>&1 | sed 's/^/    /' >&2 || true
+}
+
+# ---- Caddy upstream ------------------------------------------------------------
+
+upstream_file() {
+  echo "$TEMPRO_STATE_DIR/caddy/upstream.caddy"
+}
+
+render_upstream() {
+  local slot="$1"
+  cat << EOF
+# Managed by deploy.sh/rollback.sh: do not edit. Active slot: $slot
+reverse_proxy tempro-$slot:$APP_PORT {
+	health_uri /readyz
+	health_interval 2s
+	health_timeout 2s
+	health_status 200
+	fail_duration 5s
+	max_fails 3
+	lb_try_duration 10s
+	lb_try_interval 250ms
+}
+EOF
+}
+
+render_maintenance() {
+  cat << 'EOF'
+# Managed by the deploy scripts: no slot is serving yet.
+header Retry-After 120
+respond "tempro is being deployed. Please retry in a few minutes." 503
+EOF
+}
+
+render_target() {
+  if [ "$1" = maintenance ]; then render_maintenance; else render_upstream "$1"; fi
+}
+
+caddy_reload() {
+  docker exec "$CADDY_CONTAINER" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile > /dev/null 2>&1
+}
+
+# Points Caddy at `target` (blue|green|maintenance). Caddy validates the new
+# config on reload and keeps the old one when it is rejected; the file is then
+# restored too, so disk and memory never disagree.
+#
+# Usually called in `if`/`||` context, where `set -e` is off: every step is
+# checked explicitly and Caddy is only reloaded once the new file is in place.
+switch_upstream() {
+  local target="$1" file backup
+  file="$(upstream_file)"
+  backup="$file.prev"
+  ensure_state_dirs || {
+    log "ERROR: cannot create $TEMPRO_STATE_DIR/caddy; caddy untouched"
+    return 1
+  }
+  if [ -f "$file" ]; then
+    cp -p "$file" "$backup" || {
+      log "ERROR: cannot back up $file; caddy untouched"
+      return 1
+    }
+  else
+    render_maintenance | write_atomic "$backup" || return 1
+  fi
+
+  render_target "$target" | write_atomic "$file" || {
+    log "ERROR: cannot write $file; caddy untouched"
+    return 1
+  }
+
+  if caddy_reload; then
+    log "caddy now routes to $target"
+    return 0
+  fi
+  log "caddy rejected the new upstream; restoring the previous one"
+  write_atomic "$file" < "$backup"
+  caddy_reload || log "WARN: reloading the restored upstream failed as well"
+  return 1
+}
+
+# ---- Backups -------------------------------------------------------------------
+
+# Called in `||` context: every failure is checked explicitly. The dump holds
+# every row of the database, so it is created private (umask 077).
+backup_database() {
+  local stamp file free_mb
+  free_mb="$(df -Pm "$TEMPRO_BACKUP_DIR" 2> /dev/null | awk 'NR == 2 { print $4 }')"
+  if ! [[ "$free_mb" =~ ^[0-9]+$ ]] || ((free_mb < TEMPRO_BACKUP_MIN_FREE_MB)); then
+    log "not enough free space for the pre-deploy dump in $TEMPRO_BACKUP_DIR: ${free_mb:-unknown} MB free, $TEMPRO_BACKUP_MIN_FREE_MB MB required (TEMPRO_BACKUP_MIN_FREE_MB)"
+    return 1
+  fi
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  file="$TEMPRO_BACKUP_DIR/tempro-$stamp-pre-deploy.dump"
+  log "pre-deploy dump to $file"
+  if ! (umask 077 && docker exec "$POSTGRES_CONTAINER" pg_dump -U tempro -d tempro -Fc > "$file.partial"); then
+    rm -f "$file.partial"
+    return 1
+  fi
+  mv -f "$file.partial" "$file" || return 1
+  prune_backups
+}
+
+prune_backups() {
+  local dumps=() excess i
+  # Glob results are sorted and names embed a UTC stamp: oldest first.
+  shopt -s nullglob
+  dumps=("$TEMPRO_BACKUP_DIR"/tempro-*-pre-deploy.dump)
+  shopt -u nullglob
+  excess=$((${#dumps[@]} - TEMPRO_BACKUP_KEEP))
+  for ((i = 0; i < excess; i++)); do
+    log "pruning old dump ${dumps[i]##*/}"
+    rm -f -- "${dumps[i]}"
+  done
+}
+
+# ---- Interrupted switches --------------------------------------------------------
+
+pending_file() {
+  echo "$TEMPRO_STATE_DIR/pending"
+}
+
+# Records a switch about to happen: op (deploy|rollback), target slot and
+# image, the slot traffic comes from (or none) and its image.
+write_pending() {
+  printf '%s\t%s\t%s\t%s\t%s\n' "$@" | write_atomic "$(pending_file)"
+}
+
+clear_pending() {
+  rm -f "$(pending_file)"
+}
+
+# Set by reconcile_state: none, completed or rolled-back.
+RECONCILED=none
+
+# Brings the state and Caddy back in line after an interrupted switch. Run
+# under the lock before anything else, and by the signal traps. Caddy's live
+# config decides; a switch that did not reach its commit point (`active`
+# written) is undone, one that did is completed. Without a pending switch the
+# state and Caddy must already agree; otherwise it refuses (exit 21) rather
+# than guess which slot serves traffic.
+reconcile_state() {
+  local op target image from from_image active live desired
+  RECONCILED=none
+  active="$(active_slot)"
+  live="$(live_slot)"
+
+  if [ ! -s "$(pending_file)" ]; then
+    desired="$active"
+    [ "$active" != none ] || desired=maintenance
+    [ "$live" = "$desired" ] ||
+      die "$EXIT_ROLLBACK_FAILED" "Caddy routes to $live but the state says $active: manual action required (see status.sh)"
+    return 0
+  fi
+
+  IFS=$'\t' read -r op target image from from_image < "$(pending_file)" || true
+  if ! { [ "$op" = deploy ] || [ "$op" = rollback ]; } || ! is_slot "$target" ||
+    ! { [ "$from" = none ] || is_slot "$from"; }; then
+    die "$EXIT_ROLLBACK_FAILED" "corrupt $(pending_file): manual action required"
+  fi
+
+  if [ "$active" = "$target" ]; then
+    log "the interrupted $op to $target passed its commit point: completing it"
+    if [ "$from" = none ]; then
+      rm -f "$TEMPRO_STATE_DIR/previous"
+    else
+      printf '%s\n' "$from" | write_atomic "$TEMPRO_STATE_DIR/previous" ||
+        die "$EXIT_ROLLBACK_FAILED" "cannot record the previous slot: manual action required"
+    fi
+    record_history "$op" "$target" "$image" "$from" "$from_image" ok-reconciled
+    clear_pending
+    RECONCILED=completed
+    return 0
+  fi
+
+  [ "$active" = "$from" ] ||
+    die "$EXIT_ROLLBACK_FAILED" "pending $op from $from but the state says $active: manual action required"
+  desired="$from"
+  [ "$from" != none ] || desired=maintenance
+  log "an interrupted $op to $target left Caddy on $live: routing back to $desired"
+
+  if [ "$live" = "$desired" ]; then
+    # Killed before the reload: make the file agree with what Caddy serves.
+    render_target "$desired" | write_atomic "$(upstream_file)" ||
+      die "$EXIT_ROLLBACK_FAILED" "cannot rewrite $(upstream_file): manual action required"
+  elif [ "$live" != "$target" ]; then
+    die "$EXIT_ROLLBACK_FAILED" "Caddy routes to $live, neither $desired nor $target: manual action required"
+  elif ! caddy_config > /dev/null; then
+    # Caddy is stopped: it loads the file when it starts.
+    render_target "$desired" | write_atomic "$(upstream_file)" ||
+      die "$EXIT_ROLLBACK_FAILED" "cannot rewrite $(upstream_file): manual action required"
+  elif ! switch_upstream "$desired" || { [ "$desired" != maintenance ] && ! verify_via_caddy "$desired"; }; then
+    record_history "$op" "$target" "$image" "$from" "$from_image" interrupted-rollback-failed
+    die "$EXIT_ROLLBACK_FAILED" "routing back to $desired after an interrupted $op failed: manual action required"
+  fi
+
+  # A rollback's target is the slot kept for rollbacks: leave it running.
+  [ "$op" != deploy ] || stop_slot "$target"
+  record_history "$op" "$target" "$image" "$from" "$from_image" interrupted-rolled-back
+  clear_pending
+  RECONCILED=rolled-back
+}
+
+on_interrupt() {
+  local signal="$1" undone="$2" untouched="$3"
+  trap '' INT TERM HUP PIPE
+  log "interrupted by SIG$signal"
+  reconcile_state
+  case "$RECONCILED" in
+    completed)
+      log "the switch had been committed before the interruption"
+      exit 0
+      ;;
+    rolled-back) die "$undone" "interrupted after the switch: traffic routed back" ;;
+    *) die "$untouched" "interrupted before the switch: traffic untouched" ;;
+  esac
+}
+
+# Installs the traps of a script that switches traffic, with its exit codes
+# for "switch undone" and "nothing switched yet".
+trap_interrupts() {
+  local signal
+  for signal in INT TERM HUP PIPE; do
+    # shellcheck disable=SC2064 # expanded now on purpose
+    trap "on_interrupt $signal $1 $2" "$signal"
+  done
+}

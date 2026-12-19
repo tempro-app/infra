@@ -1,0 +1,129 @@
+---
+# Core stack of the single-host production deploy (project "tempro-core"):
+# PostgreSQL, its role setup and Caddy. Started by bin/bootstrap-core.sh.
+# The app runs in separate projects per slot (compose.app.yml), so blue and
+# green are replaced independently while this stack keeps running.
+#
+# Persistent data lives on the /data block volume (TEMPRO_DATA_DIR). Images
+# are pinned by digest (multi-arch indexes); Dependabot proposes updates.
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  # Fails fast when a password is missing, short, reused or not URL-safe (both
+  # are embedded in connection URLs). Same rules as tempro-app/server, plus a
+  # minimum length.
+  postgres-preflight:
+    <<: *hardening
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    container_name: tempro-postgres-preflight
+    restart: "no"
+    network_mode: none
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      TEMPRO_APP_DB_PASSWORD: ${TEMPRO_APP_DB_PASSWORD:-}
+    entrypoint:
+      - sh
+      - -c
+      - |
+        fail() { echo "$$1" >&2; exit 1; }
+        for name in POSTGRES_PASSWORD TEMPRO_APP_DB_PASSWORD; do
+          eval "value=\$$$$name"
+          [ -n "$$value" ] || fail "$$name is empty"
+          [ "$${#value}" -ge 32 ] || fail "$$name must be at least 32 characters"
+          case "$$value" in
+            *[!A-Za-z0-9._~-]*) fail "$$name may only contain A-Z a-z 0-9 . _ ~ -" ;;
+          esac
+        done
+        [ "$$POSTGRES_PASSWORD" != "$$TEMPRO_APP_DB_PASSWORD" ] || fail "TEMPRO_APP_DB_PASSWORD must differ from POSTGRES_PASSWORD"
+
+  postgres:
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    container_name: tempro-postgres
+    restart: unless-stopped
+    depends_on:
+      postgres-preflight:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_USER: tempro
+      POSTGRES_DB: tempro
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    shm_size: 256mb
+    volumes:
+      - ${TEMPRO_DATA_DIR:-/data}/postgres:/var/lib/postgresql
+    networks:
+      tempro:
+        aliases: [postgres]
+    healthcheck:
+      # Over TCP: the first-start init phase runs a socket-only server that
+      # would otherwise report ready before the real server is up.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U tempro -d tempro"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 4g
+
+  # Creates/updates tempro_app and tempro_server (postgres/roles.sql) on every
+  # start. Idempotent.
+  postgres-roles:
+    <<: *hardening
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    container_name: tempro-postgres-roles
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: tempro
+      PGDATABASE: tempro
+      PGPASSWORD: ${POSTGRES_PASSWORD:-}
+      TEMPRO_APP_DB_PASSWORD: ${TEMPRO_APP_DB_PASSWORD:-}
+    volumes:
+      - ./postgres/roles.sql:/roles.sql:ro
+    networks: [tempro]
+    entrypoint: ["psql", "-v", "ON_ERROR_STOP=1", "-q", "-f", "/roles.sql"]
+
+  caddy:
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    container_name: tempro-caddy
+    restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      TEMPRO_DOMAIN: ${TEMPRO_DOMAIN:-}
+      TEMPRO_ACME_EMAIL: ${TEMPRO_ACME_EMAIL:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      # One directory mount (not single files, and not nested inside another
+      # read-only mount): the Caddyfile that bootstrap-core.sh installs from
+      # the bundle and the upstream.caddy that deploy/rollback rename into
+      # place are visible without a recreate. It lives on /data, not in the
+      # bundle, so replacing the bundle directory never strands the running
+      # container on an old Caddyfile. Files are 0644 (lib.sh write_atomic):
+      # Caddy runs as root without capabilities and cannot bypass modes.
+      - ${TEMPRO_STATE_DIR:-/opt/tempro/state}/caddy:/etc/caddy:ro
+      - ${TEMPRO_DATA_DIR:-/data}/caddy/data:/data
+      - ${TEMPRO_DATA_DIR:-/data}/caddy/config:/config
+    networks: [tempro]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+
+networks:
+  # Shared with the app slots (compose.app.yml declares it external).
+  tempro:
+    name: tempro

@@ -81,3 +81,97 @@ jobs:
           helm template a-long-release-name-close-to-the-helm-limit-of-53-ch charts/tempro \
             > "$RUNNER_TEMP/long-name.yaml"
           ! grep -E '^  name: .{64,}$' "$RUNNER_TEMP/long-name.yaml"
+
+  # ---- OCI Always Free host (Terraform module) -------------------------------
+  # Third-party actions are pinned to full commit SHAs (Dependabot bumps them).
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform/modules/oci-compose-host
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff
+        working-directory: terraform
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate -no-color
+      # Mocked OCI provider: no credentials, nothing is created.
+      - run: terraform test -no-color
+      - name: The data volume keeps prevent_destroy
+        # terraform test cannot assert lifecycle settings; guard it statically.
+        run: |
+          awk '/^resource "oci_core_volume" "data"/,/^}/' storage.tf \
+            | grep -Eq 'prevent_destroy[[:space:]]*=[[:space:]]*true'
+
+  # ---- Docker Compose deploy bundle ------------------------------------------
+  compose-bundle:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: deploy/compose
+    env:
+      SHELLCHECK_IMAGE: koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149
+      BATS_IMAGE: bats/bats:1.14.0@sha256:5322b877351fda0cc435de8c6116de7d0a2ec79d7c680132a0ef329a633bc66f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: shellcheck
+        run: >-
+          docker run --rm -v "$PWD:/mnt" -w /mnt "$SHELLCHECK_IMAGE"
+          -x -P bin bin/*.sh tests/stubs/* tests/test_helper.bash
+      - name: bats
+        run: docker run --rm -v "$PWD:/code" -w /code "$BATS_IMAGE" tests
+      - name: Compose files render with placeholder settings
+        env:
+          TEMPRO_SLOT: blue
+          TEMPRO_IMAGE: ghcr.io/tempro-app/tempro@sha256:0000000000000000000000000000000000000000000000000000000000000000
+        run: |
+          docker compose -p tempro-core -f compose.core.yml --env-file env.example config -q
+          docker compose -p tempro-blue -f compose.app.yml --env-file env.example --profile migrate config -q
+      - name: The app slot refuses to render without an image
+        run: |
+          if docker compose -f compose.app.yml --env-file env.example config -q 2> "$RUNNER_TEMP/no-image.err"; then
+            echo "compose.app.yml must require TEMPRO_IMAGE"
+            exit 1
+          fi
+          grep -F 'TEMPRO_IMAGE' "$RUNNER_TEMP/no-image.err"
+      # Runs the real Caddy service definition (its mounts, cap_drop: ALL, no
+      # DAC override) against files the bundle writes as another uid (the
+      # runner user) under a strict umask, as deploy does on the host. Catches
+      # mounts nested in a read-only mount and files Caddy cannot read.
+      - name: Caddy validates its config with the production mounts and capabilities
+        env:
+          TEMPRO_STATE_DIR: ${{ runner.temp }}/caddy-ci/state
+          TEMPRO_BACKUP_DIR: ${{ runner.temp }}/caddy-ci/backups
+          TEMPRO_DATA_DIR: ${{ runner.temp }}/caddy-ci/data
+        run: |
+          set -Eeuo pipefail
+          [ "$(id -u)" != 0 ] || { echo "must write the files as a non-root uid"; exit 1; }
+          caddy_validate() {
+            docker compose -p tempro-ci -f compose.core.yml --env-file env.example \
+              run --rm --no-deps -e TEMPRO_ACME_EMAIL=ops@example.com \
+              caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          }
+          for variant in blue maintenance; do
+            (umask 077 && bash -c '
+              source bin/lib.sh
+              ensure_state_dirs
+              write_atomic "$TEMPRO_STATE_DIR/caddy/Caddyfile" < caddy/Caddyfile
+              render_target "$1" | write_atomic "$(upstream_file)"' _ "$variant")
+            caddy_validate
+          done
+          # Control: the same check must fail on a file Caddy cannot read.
+          chmod 0600 "$TEMPRO_STATE_DIR/caddy/upstream.caddy"
+          if caddy_validate 2> "$RUNNER_TEMP/unreadable.err"; then
+            echo "caddy must not read a 0600 file owned by another uid"
+            exit 1
+          fi
+          grep -F 'permission denied' "$RUNNER_TEMP/unreadable.err"

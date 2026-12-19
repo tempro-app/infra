@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Test double for curl: logs the call and exits with STUB_CURL_RC (default 0).
+# STUB_CURL_FAIL_SLOT=<slot> fails only while Caddy routes to that slot, which
+# models a release that is broken only when it receives real traffic.
+# STUB_CURL_KILL_SLOT=<slot> sends SIGTERM to the calling script while Caddy
+# routes to that slot (an operator or a dropped CI job killing the deploy).
+echo "curl $*" >> "$STUB_LOG"
+if [ -n "${STUB_CURL_KILL_SLOT:-}" ] &&
+  grep -q "tempro-$STUB_CURL_KILL_SLOT:8080" "$TEMPRO_STATE_DIR/caddy/upstream.caddy" 2> /dev/null; then
+  kill -TERM "$PPID"
+  exit 22
+fi
+if [ -n "${STUB_CURL_FAIL_SLOT:-}" ] &&
+  grep -q "tempro-$STUB_CURL_FAIL_SLOT:8080" "$TEMPRO_STATE_DIR/caddy/upstream.caddy" 2> /dev/null; then
+  exit 22
+fi
+exit "${STUB_CURL_RC:-0}"

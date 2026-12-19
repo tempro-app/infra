@@ -1,0 +1,200 @@
+#cloud-config
+# First-boot setup of the tempro Docker Compose host (rendered by Terraform).
+# Terraform ignores later edits of this file on an existing instance: replace
+# the instance on purpose to apply them. Everything below is idempotent, so
+# a replacement re-attaches the existing /data volume without formatting it.
+
+timezone: Etc/UTC
+ssh_pwauth: false
+disable_root: true
+package_update: true
+package_upgrade: true
+
+apt:
+  sources:
+    docker.list:
+      source: "deb [signed-by=$KEY_FILE] https://download.docker.com/linux/ubuntu $RELEASE stable"
+      # Docker's release signing key (https://docs.docker.com/engine/install/ubuntu/).
+      keyid: 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+
+packages:
+  - docker-ce
+  - docker-ce-cli
+  - containerd.io
+  - docker-buildx-plugin
+  - docker-compose-plugin
+  - fail2ban
+  - unattended-upgrades
+  - iptables-persistent
+  - netfilter-persistent
+  - rsync
+  - jq
+  - curl
+
+# Created before the users so `deploy` can join it; docker-ce reuses it.
+groups:
+  - docker
+
+users:
+  - default
+  - name: deploy
+    gecos: tempro deploy (CI)
+    shell: /bin/bash
+    lock_passwd: true
+    groups: [docker]
+    ssh_authorized_keys:
+%{ for key in deploy_ssh_public_keys ~}
+      - ${key}
+%{ endfor ~}
+
+write_files:
+  - path: /etc/docker/daemon.json
+    permissions: "0644"
+    content: |
+      {
+        "log-driver": "json-file",
+        "log-opts": { "max-size": "10m", "max-file": "5" },
+        "live-restore": true
+      }
+
+  # Docker (and so PostgreSQL) never starts without the data volume: with
+  # `nofail` boot continues, but docker.service waits for and requires the
+  # /data mount (RequiresMountsFor implies After=). Before the volume is in
+  # fstab (first boot) there is no mount unit yet and Docker starts normally.
+  - path: /etc/systemd/system/docker.service.d/10-tempro-data.conf
+    permissions: "0644"
+    content: |
+      [Unit]
+      RequiresMountsFor=/data
+      After=data.mount
+
+  - path: /etc/ssh/sshd_config.d/60-tempro.conf
+    permissions: "0644"
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+      AllowUsers ubuntu deploy
+      MaxAuthTries 3
+      X11Forwarding no
+
+  - path: /etc/fail2ban/jail.d/tempro.local
+    permissions: "0644"
+    content: |
+      [sshd]
+      enabled = true
+      backend = systemd
+      maxretry = 5
+      bantime = 1h
+
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    permissions: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+  # Security updates install automatically; reboots stay manual (a reboot
+  # interrupts the single host). See the RUNBOOK for the reboot procedure.
+  - path: /etc/apt/apt.conf.d/52tempro-unattended
+    permissions: "0644"
+    content: |
+      Unattended-Upgrade::Automatic-Reboot "false";
+      Unattended-Upgrade::Remove-Unused-Dependencies "true";
+
+  - path: /etc/cron.weekly/tempro-docker-prune
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      # Images referenced by any container (including the stopped previous
+      # slot kept for rollback) are never pruned.
+      exec docker image prune --all --force --filter until=336h > /dev/null
+
+  # Oracle's Ubuntu images ship iptables rules that REJECT all input except
+  # SSH and all forwarding. Allow the web ports before the REJECT and drop the
+  # FORWARD catch-all (Docker manages its own forwarding chains).
+  - path: /usr/local/sbin/tempro-open-web-ports
+    permissions: "0755"
+    content: |
+      #!/bin/bash
+      set -Eeuo pipefail
+      rules=/etc/iptables/rules.v4
+      [ -f "$rules" ] || exit 0
+      sed -i '/^-A FORWARD -j REJECT --reject-with icmp-host-prohibited$/d' "$rules"
+      for rule in "-p tcp -m state --state NEW -m tcp --dport 80 -j ACCEPT" \
+                  "-p tcp -m state --state NEW -m tcp --dport 443 -j ACCEPT" \
+                  "-p udp -m udp --dport 443 -j ACCEPT"; do
+        grep -qxF -- "-A INPUT $rule" "$rules" && continue
+        awk -v line="-A INPUT $rule" '
+          !done && /^-A INPUT -j REJECT/ { print line; done = 1 }
+          { print }
+        ' "$rules" > "$rules.new"
+        mv "$rules.new" "$rules"
+      done
+      netfilter-persistent reload
+      # The reload flushed Docker's chains; let Docker recreate them.
+      systemctl restart docker
+
+  # Finds the data volume (consistent device path first, otherwise the only
+  # non-boot disk), formats it only when blkid positively reports no
+  # signature at all (exit 2; any other error aborts and never formats), and
+  # mounts it by UUID with nofail so a missing volume never blocks boot.
+  - path: /usr/local/sbin/tempro-mount-data
+    permissions: "0755"
+    content: |
+      #!/bin/bash
+      set -Eeuo pipefail
+      label="${data_volume_label}"
+      find_disk() {
+        if [ -e /dev/oracleoci/oraclevdb ]; then
+          readlink -f /dev/oracleoci/oraclevdb
+          return
+        fi
+        local root_disk
+        root_disk="/dev/$(lsblk -no PKNAME "$(findmnt -no SOURCE /)" | head -n1)"
+        lsblk -dpno NAME,TYPE | awk -v root="$root_disk" '$2 == "disk" && $1 != root { print $1 }' | head -n1
+      }
+      disk=""
+      # The attachment is created after the instance: wait up to 15 minutes.
+      for _ in $(seq 1 180); do
+        disk="$(find_disk || true)"
+        [ -n "$disk" ] && break
+        sleep 5
+      done
+      [ -n "$disk" ] || { echo "tempro: data volume not found" >&2; exit 1; }
+      rc=0
+      blkid -p "$disk" > /dev/null 2>&1 || rc=$?
+      case "$rc" in
+        0) ;;
+        2) mkfs.ext4 -q -L "$label" "$disk" ;;
+        *) echo "tempro: blkid -p $disk failed (exit $rc): refusing to format" >&2; exit 1 ;;
+      esac
+      uuid="$(blkid -s UUID -o value "$disk")"
+      install -d -m 0755 /data
+      if ! grep -q "^UUID=$uuid " /etc/fstab; then
+        echo "UUID=$uuid /data ext4 defaults,nofail,x-systemd.device-timeout=30s 0 2" >> /etc/fstab
+      fi
+      systemctl daemon-reload
+      mountpoint -q /data || mount /data
+
+  # Host layout. Refuses to run without /data mounted, so PostgreSQL never
+  # silently ends up on the boot volume.
+  - path: /usr/local/sbin/tempro-layout
+    permissions: "0755"
+    content: |
+      #!/bin/bash
+      set -Eeuo pipefail
+      mountpoint -q /data || { echo "tempro: /data is not mounted" >&2; exit 1; }
+      # The deploy workflow uploads each bundle to releases/ and points the
+      # /opt/tempro/bundle symlink at it.
+      install -d -m 0755 -o deploy -g deploy /opt/tempro /opt/tempro/releases
+      install -d -m 0750 -o deploy -g deploy /data/tempro /data/tempro/state /data/backups
+      install -d -m 0750 -o 65532 -g 65532 /data/app
+      install -d -m 0700 /data/postgres /data/caddy /data/caddy/data /data/caddy/config
+      ln -sfn /data/tempro/state /opt/tempro/state
+
+runcmd:
+  - [/usr/local/sbin/tempro-open-web-ports]
+  - [/usr/local/sbin/tempro-mount-data]
+  - [/usr/local/sbin/tempro-layout]
+  - [systemctl, enable, --now, docker, fail2ban, unattended-upgrades]
+  - [systemctl, restart, ssh, fail2ban]

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Test double for the docker CLI. Logs "docker <args>" (with the slot and
+# image that compose would see) and fails on demand:
+#   STUB_PULL_RC         exit code of `docker pull`
+#   STUB_MIGRATE_RC      exit code of `compose run ... migrate`
+#   STUB_UP_RC           exit code of `compose up`
+#   STUB_UNREADY_SLOTS   space-separated slots whose /readyz fails
+#   STUB_RELOAD_RC       exit code of `caddy reload`
+#   STUB_PGDUMP_RC       exit code of `pg_dump`
+#   STUB_CORE_UNHEALTHY  when set, postgres never becomes healthy
+#   STUB_ROLES_EXIT      exit code reported for the postgres-roles container
+#   STUB_CADDY_DOWN      when set, the Caddy admin API is unreachable
+# A successful `caddy reload` copies upstream.caddy to $STUB_CADDY_LOADED,
+# which models the config Caddy holds in memory (the admin API returns it;
+# before any reload it falls back to the file on disk).
+set -u
+args="$*"
+if [ "${1:-}" = "compose" ]; then
+  echo "docker $args [slot=${TEMPRO_SLOT:-} image=${TEMPRO_IMAGE:-}]" >> "$STUB_LOG"
+else
+  echo "docker $args" >> "$STUB_LOG"
+fi
+
+case "$args" in
+  pull\ *) exit "${STUB_PULL_RC:-0}" ;;
+  compose*" run "*migrate*) exit "${STUB_MIGRATE_RC:-0}" ;;
+  compose*" up "*) exit "${STUB_UP_RC:-0}" ;;
+  compose*) exit 0 ;;
+  *"caddy reload"*)
+    rc="${STUB_RELOAD_RC:-0}"
+    [ "$rc" -ne 0 ] || cp "$TEMPRO_STATE_DIR/caddy/upstream.caddy" "$STUB_CADDY_LOADED"
+    exit "$rc"
+    ;;
+  *"caddy validate"*) exit 0 ;;
+  *"http://127.0.0.1:2019/config/"*)
+    [ -z "${STUB_CADDY_DOWN:-}" ] || exit 1
+    if [ -f "$STUB_CADDY_LOADED" ]; then
+      cat "$STUB_CADDY_LOADED"
+    else
+      cat "$TEMPRO_STATE_DIR/caddy/upstream.caddy"
+    fi
+    exit 0
+    ;;
+  *wget*"http://tempro-"*":8080/readyz"*)
+    slot="${args#*http://tempro-}"
+    slot="${slot%%:*}"
+    for unready in ${STUB_UNREADY_SLOTS:-}; do
+      [ "$unready" = "$slot" ] && exit 1
+    done
+    exit 0
+    ;;
+  *wget*) exit 0 ;;
+  *pg_dump*)
+    echo "PGDMP-stub"
+    exit "${STUB_PGDUMP_RC:-0}"
+    ;;
+  inspect*Health*) [ -n "${STUB_CORE_UNHEALTHY:-}" ] && echo "starting" || echo "healthy"; exit 0 ;;
+  inspect*ExitCode*) echo "${STUB_ROLES_EXIT:-0}"; exit 0 ;;
+  inspect*Running*) echo "true"; exit 0 ;;
+  inspect*) exit 0 ;;
+  logs*) echo "stub log line"; exit 0 ;;
+  *) exit 0 ;;
+esac

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Test double for mountpoint: the data volume counts as mounted unless
+# STUB_NOT_MOUNTED is set. Not logged: it has no side effects.
+[ -z "${STUB_NOT_MOUNTED:-}" ]

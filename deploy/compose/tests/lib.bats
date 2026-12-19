@@ -119,3 +119,37 @@ setup() {
   grep -qx $'\tadmin 127.0.0.1:2019' "$BIN_DIR/../caddy/Caddyfile"
   ! grep -rq "localhost:2019" "$BIN_DIR" "$BIN_DIR/../caddy/Caddyfile"
 }
+
+@test "redact_secrets replaces both database passwords" {
+  run redact_secrets <<< "a owner-secret-value b server-secret-value"
+  [ "$status" -eq 0 ]
+  [ "$output" = "    a [redacted] b [redacted]" ]
+}
+
+@test "redact_secrets suppresses the dump when a password cannot be read" {
+  sed -i '/^TEMPRO_APP_DB_PASSWORD=/d' "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "STATEMENT: ALTER ROLE tempro_server PASSWORD 'leaked-value' owner-secret-value"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"leaked-value"* ]]
+  [[ "$output" != *"owner-secret-value"* ]]
+  [[ "$output" == *"suppressed"* ]]
+}
+
+@test "redact_secrets drops Caddy access log lines and counts them" {
+  input='{"level":"info","logger":"http.log.access.log0","msg":"handled request","request":{"remote_ip":"203.0.113.7"}}
+{"level":"error","logger":"tls","msg":"could not get certificate"}'
+
+  run redact_secrets <<< "$input"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"203.0.113.7"* ]]
+  [[ "$output" == *"could not get certificate"* ]]
+  [[ "$output" == *"1 access log line(s) omitted"* ]]
+}
+
+@test "redact_secrets leaves no fragment when one password contains the other" {
+  echo 'TEMPRO_APP_DB_PASSWORD=pre-owner-secret-value-post' >> "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "x pre-owner-secret-value-post y owner-secret-value"
+  [ "$output" = "    x [redacted] y [redacted]" ]
+}

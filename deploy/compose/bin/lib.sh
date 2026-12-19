@@ -317,23 +317,39 @@ dump_slot_logs() {
 # database passwords with [redacted]: PostgreSQL prints the text of a failing
 # statement (log_min_error_statement), and roles.sql's ALTER ROLE carries
 # TEMPRO_APP_DB_PASSWORD. Pure bash matching, so no character of a value is
-# treated as a pattern.
+# treated as a pattern; the longer value goes first, so one password inside
+# the other cannot leave a fragment behind.
+#
+# Fails closed: when either password cannot be read, nothing is printed.
+# Caddy access log lines (client IPs, request paths) are dropped and counted.
 redact_secrets() {
-  local line secret
-  local -a secrets=()
-  for secret in "$(env_value POSTGRES_PASSWORD)" "$(env_value TEMPRO_APP_DB_PASSWORD)"; do
-    [ -n "$secret" ] && secrets+=("$secret")
-  done
+  local line secret owner app omitted=0
+  owner="$(env_value POSTGRES_PASSWORD)"
+  app="$(env_value TEMPRO_APP_DB_PASSWORD)"
+  if [ -z "$owner" ] || [ -z "$app" ]; then
+    cat > /dev/null
+    printf '    %s\n' "(output suppressed: the database passwords to redact could not be read from $TEMPRO_ENV_FILE)"
+    return 0
+  fi
+  local -a secrets=("$owner" "$app")
+  [ "${#app}" -le "${#owner}" ] || secrets=("$app" "$owner")
   while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *'"logger":"http.log.access'*)
+        omitted=$((omitted + 1))
+        continue
+        ;;
+    esac
     for secret in "${secrets[@]}"; do
       line="${line//"$secret"/[redacted]}"
     done
     printf '    %s\n' "$line"
   done
+  [ "$omitted" -eq 0 ] || printf '    %s\n' "($omitted access log line(s) omitted)"
 }
 
-# Last log lines of every core container, for a failed core start, with the
-# database passwords redacted.
+# Last log lines of every core container, for a failed core start, through
+# redact_secrets.
 dump_core_logs() {
   local container
   for container in tempro-postgres-preflight tempro-postgres-datadir "$POSTGRES_CONTAINER" tempro-postgres-roles "$CADDY_CONTAINER"; do

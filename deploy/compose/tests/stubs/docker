@@ -20,6 +20,8 @@
 #   STUB_REVERT_RC       exit code of `migrate --down-to`
 #   STUB_REVERT_TEXT     what `migrate --down-to` prints
 #   STUB_REVERT_STUCK    when set, the revert container cannot be removed
+#   STUB_SUBNETS         what `network inspect` prints (default 172.30.0.0/16,)
+#   STUB_NETWORK_RC      exit code of `network inspect`
 #   STUB_KILL_ON         "<signal> <pattern>": sends the signal to rollback.sh
 #                        while a call matching the glob pattern runs
 # A slot counts as running until `compose stop`, and again after `compose up`.
@@ -63,11 +65,16 @@ case "$args" in
   compose*" run "*migrate*) exit "${STUB_MIGRATE_RC:-0}" ;;
   compose*" up "*)
     rm -f "$stopped"
+    echo "trusted proxies: ${TEMPRO_TRUSTED_PROXIES-unset}" >> "$STUB_LOG"
     exit "${STUB_UP_RC:-0}"
     ;;
   compose*" stop "*)
     [ "${STUB_STOP_RC:-0}" -ne 0 ] || [ -n "${STUB_STOP_IGNORED:-}" ] || : > "$stopped"
     exit "${STUB_STOP_RC:-0}"
+    ;;
+  "network inspect "*)
+    printf '%s\n' "${STUB_SUBNETS-172.30.0.0/16,}"
+    exit "${STUB_NETWORK_RC:-0}"
     ;;
   "ps "*name=^tempro-schema-revert\$*)
     [ -z "${STUB_REVERT_STUCK:-}" ] || echo "c0ffee"

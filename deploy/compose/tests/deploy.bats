@@ -366,3 +366,37 @@ setup() {
   [ "$status" -eq 0 ]
   [ "$(cat "$TEMPRO_BACKUP_DIR"/*)" = "PGDMP-stub" ]
 }
+
+@test "a new slot trusts the network it shares with Caddy, and nothing else" {
+  run bash "$BIN_DIR/deploy.sh" "$(image_ref 1)"
+  [ "$status" -eq 0 ]
+  assert_called "network inspect"
+  grep -qx "trusted proxies: 172.30.0.0/16" "$STUB_LOG"
+}
+
+@test "every subnet of the network is trusted, IPv6 included" {
+  export STUB_SUBNETS="172.30.0.0/16,fd00:1::/64,"
+  run bash "$BIN_DIR/deploy.sh" "$(image_ref 1)"
+  [ "$status" -eq 0 ]
+  grep -qx "trusted proxies: 172.30.0.0/16,fd00:1::/64" "$STUB_LOG"
+}
+
+@test "TEMPRO_TRUSTED_PROXIES in the env file replaces the detected network" {
+  echo 'TEMPRO_TRUSTED_PROXIES=10.1.2.3' >> "$TEMPRO_ENV_FILE"
+  run bash "$BIN_DIR/deploy.sh" "$(image_ref 1)"
+  [ "$status" -eq 0 ]
+  grep -qx "trusted proxies: 10.1.2.3" "$STUB_LOG"
+}
+
+# Without it every visitor would share the rate limit of Caddy.
+@test "an unknown network aborts the deploy with traffic untouched" {
+  seed_active blue "$(image_ref 1)"
+  for broken in "STUB_NETWORK_RC=1" "STUB_SUBNETS=" "STUB_SUBNETS=<no value>,"; do
+    : > "$STUB_LOG"
+    run env "$broken" bash "$BIN_DIR/deploy.sh" "$(image_ref 2)"
+    [ "$status" -eq 10 ]
+    [[ "$output" == *"traffic untouched"* ]]
+    refute_called " up -d"
+    refute_called "caddy reload"
+  done
+}

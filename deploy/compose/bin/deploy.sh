@@ -111,7 +111,7 @@ pre_switch() {
     rm -f "$TEMPRO_STATE_DIR/previous"
   fi
 
-  compose_app "$target" "$image" up -d --force-recreate --no-deps app || {
+  start_slot "$target" "$image" --force-recreate --no-deps || {
     stop_slot "$target"
     die "$EXIT_PRE_SWITCH" "starting slot $target failed; traffic untouched"
   }

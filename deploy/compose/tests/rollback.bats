@@ -97,3 +97,19 @@ setup() {
   [ "$status" -eq 2 ]
   refute_called "caddy reload"
 }
+
+@test "a slot started by a rollback trusts the network it shares with Caddy" {
+  seed_active green "$(image_ref 2)" blue "$(image_ref 1)"
+  run bash "$BIN_DIR/rollback.sh"
+  [ "$status" -eq 0 ]
+  grep -qx "trusted proxies: 172.30.0.0/16" "$STUB_LOG"
+}
+
+@test "a rollback that cannot find out the network leaves traffic where it is" {
+  seed_active green "$(image_ref 2)" blue "$(image_ref 1)"
+  export STUB_NETWORK_RC=1
+  run bash "$BIN_DIR/rollback.sh"
+  [ "$status" -eq 30 ]
+  refute_called " up -d"
+  refute_called "caddy reload"
+}

@@ -79,7 +79,7 @@ main() {
   fi
   log "rolling back from $active ($active_image) to $previous ($previous_image)"
 
-  compose_app "$previous" "$previous_image" up -d --no-deps app ||
+  start_slot "$previous" "$previous_image" --no-deps ||
     die "$EXIT_MANUAL_ROLLBACK_FAILED" "could not start slot $previous; traffic stays on $active"
 
   if ! wait_ready "$previous" || ! smoke_test "$previous"; then

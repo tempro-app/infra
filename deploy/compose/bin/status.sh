@@ -35,6 +35,9 @@ main() {
   else
     echo "previous: none"
   fi
+  if read_schema_revert; then
+    echo "schema revert: NOT finished (to version $REVERT_VERSION); resume with rollback.sh --revert-schema or deploy forward"
+  fi
 
   for slot in blue green; do
     health="$(slot_health "$slot")"

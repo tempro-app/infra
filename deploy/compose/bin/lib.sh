@@ -11,12 +11,16 @@
 #     pending           tab-separated `op target image from from_image` of a
 #                       switch in flight; written before Caddy is switched and
 #                       removed once it is committed or undone
+#     schema-revert     tab-separated `slot image from from_image version dump`
+#                       of a requested schema revert that has not finished
+#                       (rollback.sh --revert-schema); `dump` is `-` until
+#                       the first down may run
 #     images/<slot>     image reference (by digest) last started in <slot>
 #     history.log       one tab-separated line per deploy/rollback/finalize
 #     caddy/            mounted read-only at /etc/caddy in the Caddy container:
 #       Caddyfile       installed from the bundle by bootstrap-core.sh
 #       upstream.caddy  reverse_proxy snippet the Caddyfile imports
-#   TEMPRO_BACKUP_DIR /data/backups             pre-deploy pg_dump files
+#   TEMPRO_BACKUP_DIR /data/backups             pre-deploy/pre-revert dumps
 #   TEMPRO_DATA_MOUNT /data                     must be a mountpoint
 #
 # Interrupted runs: the scripts that switch traffic trap INT, TERM, HUP and
@@ -38,6 +42,8 @@
 #   21 failed after the switch and the automatic rollback failed too (page!)
 #   21 also: the state and Caddy disagree (manual action, see status.sh)
 #   30 rollback failed: traffic still on the slot it was on
+#   31 rolled back and healthy, but the schema revert asked for with
+#      --revert-schema did not finish (rollback.sh --revert-schema resumes it)
 
 set -Eeuo pipefail
 
@@ -47,7 +53,7 @@ readonly EXIT_USAGE=2 EXIT_LOCKED=3 EXIT_NOTHING_TO_ROLL_BACK=4 EXIT_ACTIVE_UNHE
 # shellcheck disable=SC2034
 readonly EXIT_PRE_SWITCH=10 EXIT_CORE=11 EXIT_ROLLED_BACK=20 EXIT_ROLLBACK_FAILED=21
 # shellcheck disable=SC2034
-readonly EXIT_MANUAL_ROLLBACK_FAILED=30
+readonly EXIT_MANUAL_ROLLBACK_FAILED=30 EXIT_SCHEMA_REVERT_FAILED=31
 
 BUNDLE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEMPRO_HOME="${TEMPRO_HOME:-/opt/tempro}"
@@ -64,6 +70,7 @@ TEMPRO_BACKUP_MIN_FREE_MB="${TEMPRO_BACKUP_MIN_FREE_MB:-2048}"
 
 readonly CADDY_CONTAINER=tempro-caddy
 readonly POSTGRES_CONTAINER=tempro-postgres
+readonly REVERT_CONTAINER=tempro-schema-revert
 readonly APP_PORT=8080
 
 # ---- Logging -------------------------------------------------------------------
@@ -228,11 +235,18 @@ compose_core() {
     "$@"
 }
 
+# Best effort: a slot that keeps running is only a warning.
 stop_slot() {
   local slot="$1" image
   image="$(slot_image "$slot")"
   log "stopping slot $slot (kept for a later start)"
   compose_app "$slot" "${image:-unused}" stop app || log "WARN: could not stop slot $slot"
+}
+
+# True only when Docker answers and lists no such running container.
+slot_is_stopped() {
+  local running
+  running="$(docker ps -q --filter "name=^tempro-$1\$")" && [ -z "$running" ]
 }
 
 # ---- Probes --------------------------------------------------------------------
@@ -486,23 +500,34 @@ switch_upstream() {
 
 # ---- Backups -------------------------------------------------------------------
 
+# The file written by the last successful backup_database.
+LAST_DUMP=""
+
+check_backup_space() {
+  local kind="$1" free_mb
+  free_mb="$(df -Pm "$TEMPRO_BACKUP_DIR" 2> /dev/null | awk 'NR == 2 { print $4 }')"
+  if ! [[ "$free_mb" =~ ^[0-9]+$ ]] || ((free_mb < TEMPRO_BACKUP_MIN_FREE_MB)); then
+    log "not enough free space for the $kind dump in $TEMPRO_BACKUP_DIR: ${free_mb:-unknown} MB free, $TEMPRO_BACKUP_MIN_FREE_MB MB required (TEMPRO_BACKUP_MIN_FREE_MB)"
+    return 1
+  fi
+}
+
+# Dumps the database; `kind` (pre-deploy or pre-revert) goes in the file name.
 # Called in `||` context: every failure is checked explicitly. The dump holds
 # every row of the database, so it is created private (umask 077).
 backup_database() {
-  local stamp file free_mb
-  free_mb="$(df -Pm "$TEMPRO_BACKUP_DIR" 2> /dev/null | awk 'NR == 2 { print $4 }')"
-  if ! [[ "$free_mb" =~ ^[0-9]+$ ]] || ((free_mb < TEMPRO_BACKUP_MIN_FREE_MB)); then
-    log "not enough free space for the pre-deploy dump in $TEMPRO_BACKUP_DIR: ${free_mb:-unknown} MB free, $TEMPRO_BACKUP_MIN_FREE_MB MB required (TEMPRO_BACKUP_MIN_FREE_MB)"
-    return 1
-  fi
+  local kind="${1:-pre-deploy}" stamp file
+  check_backup_space "$kind" || return 1
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-  file="$TEMPRO_BACKUP_DIR/tempro-$stamp-pre-deploy.dump"
-  log "pre-deploy dump to $file"
+  file="$TEMPRO_BACKUP_DIR/tempro-$stamp-$kind.dump"
+  log "$kind dump to $file"
   if ! (umask 077 && docker exec "$POSTGRES_CONTAINER" pg_dump -U tempro -d tempro -Fc > "$file.partial"); then
     rm -f "$file.partial"
     return 1
   fi
   mv -f "$file.partial" "$file" || return 1
+  # shellcheck disable=SC2034 # read by rollback.sh
+  LAST_DUMP="$file"
   prune_backups
 }
 
@@ -510,13 +535,47 @@ prune_backups() {
   local dumps=() excess i
   # Glob results are sorted and names embed a UTC stamp: oldest first.
   shopt -s nullglob
-  dumps=("$TEMPRO_BACKUP_DIR"/tempro-*-pre-deploy.dump)
+  dumps=("$TEMPRO_BACKUP_DIR"/tempro-*-pre-{deploy,revert}.dump)
   shopt -u nullglob
   excess=$((${#dumps[@]} - TEMPRO_BACKUP_KEEP))
   for ((i = 0; i < excess; i++)); do
     log "pruning old dump ${dumps[i]##*/}"
     rm -f -- "${dumps[i]}"
   done
+}
+
+# ---- Schema revert ---------------------------------------------------------------
+
+schema_revert_file() {
+  echo "$TEMPRO_STATE_DIR/schema-revert"
+}
+
+# Reads the recorded schema revert into REVERT_*. False unless it is valid
+# and its slot and image still serve: any later deploy or rollback makes it
+# obsolete, and resuming it then would revert the schema of a newer release.
+read_schema_revert() {
+  REVERT_SLOT="" REVERT_IMAGE="" REVERT_FROM="" REVERT_FROM_IMAGE="" REVERT_VERSION="" REVERT_DUMP=""
+  [ -s "$(schema_revert_file)" ] || return 1
+  IFS=$'\t' read -r REVERT_SLOT REVERT_IMAGE REVERT_FROM REVERT_FROM_IMAGE REVERT_VERSION REVERT_DUMP \
+    < "$(schema_revert_file)" || true
+  is_slot "$REVERT_SLOT" && is_digest_ref "$REVERT_IMAGE" &&
+    is_slot "$REVERT_FROM" && is_digest_ref "$REVERT_FROM_IMAGE" &&
+    is_schema_version "$REVERT_VERSION" && [ -n "$REVERT_DUMP" ] &&
+    [ "$(active_slot)" = "$REVERT_SLOT" ] && [ "$(slot_image "$REVERT_SLOT")" = "$REVERT_IMAGE" ]
+}
+
+# At most 18 digits, so bash arithmetic never overflows.
+is_schema_version() {
+  [[ "${1:-}" =~ ^[1-9][0-9]{0,17}$ ]]
+}
+
+# A killed run or a dropped session can leave the one-shot revert container
+# running on its own. Killing it is safe: PostgreSQL rolls back the down in
+# flight. Fails when the container is still there.
+remove_revert_container() {
+  local left
+  docker rm -f "$REVERT_CONTAINER" > /dev/null 2>&1 || true
+  left="$(docker ps -aq --filter "name=^$REVERT_CONTAINER\$")" && [ -z "$left" ]
 }
 
 # ---- Interrupted switches --------------------------------------------------------
@@ -606,11 +665,16 @@ reconcile_state() {
   RECONCILED=rolled-back
 }
 
+# Name of a function that on_interrupt calls once the state is reconciled, for
+# a script with work left after its commit point. It exits if it applies.
+AFTER_INTERRUPT=""
+
 on_interrupt() {
   local signal="$1" undone="$2" untouched="$3"
   trap '' INT TERM HUP PIPE
   log "interrupted by SIG$signal"
   reconcile_state
+  [ -z "$AFTER_INTERRUPT" ] || "$AFTER_INTERRUPT"
   case "$RECONCILED" in
     completed)
       log "the switch had been committed before the interruption"

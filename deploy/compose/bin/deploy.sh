@@ -85,11 +85,21 @@ pre_switch() {
   docker pull "$image" > /dev/null ||
     die "$EXIT_PRE_SWITCH" "pull of $image failed; traffic untouched"
 
+  # A schema revert cut short by a dropped session may still be running.
+  if [ -e "$(schema_revert_file)" ]; then
+    remove_revert_container ||
+      die "$EXIT_PRE_SWITCH" "cannot remove the container $REVERT_CONTAINER of an unfinished schema revert; traffic untouched"
+  fi
+
   if [ "$active" = none ]; then
     log "first deploy: no pre-deploy dump"
   else
     backup_database || die "$EXIT_PRE_SWITCH" "pre-deploy dump failed; traffic untouched"
   fi
+
+  # The migrations bring the schema forward again: an unfinished revert must
+  # never be resumed after them.
+  rm -f "$(schema_revert_file)"
 
   log "running migrations with $image"
   compose_app "$target" "$image" run --rm migrate ||

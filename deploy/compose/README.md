@@ -19,7 +19,7 @@ Internet ──► Caddy (tempro-core) ──► tempro-blue  or  tempro-green �
 | `caddy/Caddyfile` | TLS for `TEMPRO_DOMAIN` with Let's Encrypt, security headers, `import` of the generated upstream; installed into `state/caddy/` by `bootstrap-core.sh` |
 | `bin/bootstrap-core.sh` | Idempotent start/update of the core stack |
 | `bin/deploy.sh <image@sha256:…>` | Blue-green deploy with automatic rollback |
-| `bin/rollback.sh` | Back to the previous slot and image |
+| `bin/rollback.sh [--revert-schema]` | Back to the previous slot and image; only with the flag, also revert the newer migrations (loses data) |
 | `bin/finalize.sh` | After the soak period: stop (not remove) the previous slot |
 | `bin/status.sh` | Active/previous slot, images, health, last events |
 | `env.example` | Settings expected in `/opt/tempro/.env` (mode 0600) |
@@ -64,12 +64,41 @@ guessing. This is why the workflow runs the scripts over plain `ssh`
 
 Exit codes are listed at the top of `bin/lib.sh` (10: failed before the
 switch, traffic untouched; 20: rolled back automatically; 21: rollback failed
-too, manual action needed).
+too, manual action needed; 30: rollback failed, traffic stays where it was;
+31: rolled back, but the requested schema revert did not finish).
 
-**Rollback never touches the database schema.** Migrations must follow the
-expand/contract rule: a release may only add what the previous release can
-ignore, and removes things one release later. The pre-deploy dump is the
-disaster-restore point.
+### Rollback and the database schema
+
+**By default a rollback never touches the database schema.** Migrations must
+follow the expand/contract rule: a release may only add what the previous
+release can ignore, and removes things one release later. The pre-deploy dump
+is the disaster-restore point.
+
+`rollback.sh --revert-schema` is an explicit opt-in that also reverts the
+migrations newer than the previous image. **It loses the data written to what
+they added.** It does not relax expand/contract: the older code serves on the
+newer schema until the revert has run.
+
+1. Preflight, before anything changes: both images print their version with
+   `tempro schema-version`, and there is room for a dump. An image without
+   that command, or a previous version greater than the active one → exit 30,
+   and a normal rollback is still available. Equal versions → nothing to
+   revert, normal rollback.
+2. The normal rollback, up to and including the recorded state.
+3. Stop the newer slot and confirm that it is stopped.
+4. Dump to `/data/backups/tempro-<UTC>-pre-revert.dump` (same free-space and
+   retention rules as the pre-deploy dump). Taken this late, it includes
+   everything the newer slot wrote.
+5. Remove `state/previous`, flush to disk, then run
+   `migrate --down-to <version>` with the **newer** image, the only one that
+   has the downs.
+
+A failure or signal in steps 3 to 5 exits 31 with traffic on the older,
+healthy slot. `state/schema-revert` keeps the unfinished revert, also after a
+SIGKILL or reboot: `rollback.sh --revert-schema` resumes it without another
+switch, `status.sh` reports it, and the next `deploy.sh` discards it. Once
+the downs may have run, `rollback.sh` refuses to go back to the newer slot
+(exit 4): deploy forward, which applies the migrations again.
 
 ## Host layout
 
@@ -78,7 +107,7 @@ disaster-restore point.
 /opt/tempro/.env      settings and secrets (0600, written by CI)
 /opt/tempro/state ->  /data/tempro/state (survives instance replacement)
 /data/postgres        PostgreSQL data
-/data/backups         pre-deploy dumps
+/data/backups         pre-deploy and pre-revert dumps
 /data/caddy/          certificates and Caddy state
 /data/app             the app's /data (shared by both slots)
 ```
@@ -95,5 +124,6 @@ by stubs (`tests/stubs`): slot selection, digest validation, the first-deploy
 path, no switch when migrations or readiness fail, automatic rollback after a
 failed post-switch check, interrupted switches (signals and crashes),
 `/data` mount and stop-grace preconditions, file modes Caddy can read, state
-and history updates, backup retention and free space, locking and
-secret-free output.
+and history updates, backup retention and free space, the opt-in schema
+revert (preflight refusals, order of the steps, failures, interruptions and
+resuming, `tests/rollback_schema.bats`), locking and secret-free output.

@@ -85,10 +85,12 @@ the env file replaces the detected value.
 
 - The counters live in the memory of a slot: every deploy or rollback starts
   them again.
-- `TEMPRO_TURNSTILE__SECRET_KEY` is optional. Without it deploys work and
-  bookings are not verified. With it, the host must reach
+- `TEMPRO_TURNSTILE__SECRET_KEY` and `TEMPRO_TURNSTILE__SITE_KEY` are
+  optional. Without them deploys work and bookings are not verified. Set both
+  or neither: with only one the new slot does not start, so the deploy fails
+  before traffic is switched. With them, the host must reach
   `challenges.cloudflare.com`, or bookings are refused with `503`. Logs shown
-  by the scripts have it redacted.
+  by the scripts have the secret key redacted; the site key is public.
 - If a CDN or another proxy is ever put in front of Caddy, configure
   `trusted_proxies` in the Caddyfile first: otherwise every visitor becomes
   the CDN.

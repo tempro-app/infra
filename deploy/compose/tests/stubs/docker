@@ -13,6 +13,8 @@
 #   STUB_LOGS_TEXT       what `docker logs` prints (default "stub log line")
 #   STUB_SCHEMA_<n>      what `schema-version` prints with the image
 #                        image_ref <n>; unset: an image without the command
+#   STUB_DB_VERSION      what `psql` prints: the version the database is at
+#   STUB_PSQL_RC         exit code of `psql`
 #   STUB_STOP_RC         exit code of `compose stop`
 #   STUB_STOP_IGNORED    when set, a stop that succeeds leaves the slot running
 #   STUB_REVERT_RC       exit code of `migrate --down-to`
@@ -101,6 +103,10 @@ case "$args" in
     exit 0
     ;;
   *wget*) exit 0 ;;
+  *" psql "*)
+    printf '%s\n' "${STUB_DB_VERSION:-}"
+    exit "${STUB_PSQL_RC:-0}"
+    ;;
   *pg_dump*)
     echo "PGDMP-stub"
     exit "${STUB_PGDUMP_RC:-0}"

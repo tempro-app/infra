@@ -33,7 +33,7 @@ Internet ──► Caddy (tempro-core) ──► tempro-blue  or  tempro-green �
    the slot Caddy actually serves.
 3. `docker pull`; `pg_dump -Fc` to `/data/backups`, mode 0600 (not on the
    first deploy; refused below `TEMPRO_BACKUP_MIN_FREE_MB`, default 2048, of
-   free space; newest `TEMPRO_BACKUP_KEEP`, default 14, are kept).
+   free space; newest `TEMPRO_BACKUP_KEEP`, default 14, are kept, counting `pre-revert` dumps; never prunes the one just taken).
 4. Migrations in a one-shot container as the schema owner. Failure → abort,
    traffic untouched.
 5. Start the target slot (`TEMPRO_MIGRATE_ON_START=false`), wait for `/readyz`
@@ -80,10 +80,12 @@ they added.** It does not relax expand/contract: the older code serves on the
 newer schema until the revert has run.
 
 1. Preflight, before anything changes: both images print their version with
-   `tempro schema-version`, and there is room for a dump. An image without
-   that command, or a previous version greater than the active one → exit 30,
-   and a normal rollback is still available. Equal versions → nothing to
-   revert, normal rollback.
+   `tempro schema-version`, the applied version is read from the database, and
+   there is room for a dump. An image without that command, a previous version
+   greater than the active one, a failed migration, or a database ahead of the
+   active image (a later deploy migrated it and failed) → exit 30, and a
+   normal rollback is still available. Database already at the previous
+   version or below → nothing to revert, normal rollback.
 2. The normal rollback, up to and including the recorded state.
 3. Stop the newer slot and confirm that it is stopped.
 4. Dump to `/data/backups/tempro-<UTC>-pre-revert.dump` (same free-space and

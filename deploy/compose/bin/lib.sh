@@ -498,6 +498,16 @@ switch_upstream() {
   return 1
 }
 
+# ---- Database ------------------------------------------------------------------
+
+# Prints the highest migration applied to the database, `failed` when one is
+# marked as failed (or none is recorded). Read-only.
+database_schema_version() {
+  docker exec -e PGOPTIONS="-c default_transaction_read_only=on" "$POSTGRES_CONTAINER" \
+    psql -X -At -v ON_ERROR_STOP=1 -U tempro -d tempro \
+    -c "SELECT CASE WHEN bool_and(success) THEN max(version)::text ELSE 'failed' END FROM _sqlx_migrations"
+}
+
 # ---- Backups -------------------------------------------------------------------
 
 # The file written by the last successful backup_database.
@@ -526,21 +536,26 @@ backup_database() {
     return 1
   fi
   mv -f "$file.partial" "$file" || return 1
-  # shellcheck disable=SC2034 # read by rollback.sh
   LAST_DUMP="$file"
   prune_backups
 }
 
+# Keeps the newest TEMPRO_BACKUP_KEEP dumps of both kinds together. Never
+# deletes the one just taken, nor the first dump of a revert being resumed.
 prune_backups() {
-  local dumps=() excess i
-  # Glob results are sorted and names embed a UTC stamp: oldest first.
-  shopt -s nullglob
-  dumps=("$TEMPRO_BACKUP_DIR"/tempro-*-pre-{deploy,revert}.dump)
-  shopt -u nullglob
+  local dumps=() file excess
+  # One glob, not one per kind: its results are sorted and the names start
+  # with a UTC stamp of fixed width, so this is oldest first.
+  for file in "$TEMPRO_BACKUP_DIR"/tempro-*-pre-*.dump; do
+    [[ "${file##*/}" =~ ^tempro-[0-9]{8}T[0-9]{6}Z-pre-(deploy|revert)\.dump$ ]] && dumps+=("$file")
+  done
   excess=$((${#dumps[@]} - TEMPRO_BACKUP_KEEP))
-  for ((i = 0; i < excess; i++)); do
-    log "pruning old dump ${dumps[i]##*/}"
-    rm -f -- "${dumps[i]}"
+  for file in "${dumps[@]}"; do
+    ((excess > 0)) || break
+    [ "$file" != "$LAST_DUMP" ] && [ "$file" != "${REVERT_DUMP:-}" ] || continue
+    log "pruning old dump ${file##*/}"
+    rm -f -- "$file"
+    excess=$((excess - 1))
   done
 }
 

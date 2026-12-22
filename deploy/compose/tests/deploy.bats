@@ -334,3 +334,35 @@ setup() {
   refute_called "migrate"
   [ -z "$(ls "$TEMPRO_BACKUP_DIR")" ]
 }
+
+@test "retention orders both kinds of dump by date and ignores other files" {
+  seed_active blue "$(image_ref 1)"
+  export TEMPRO_BACKUP_KEEP=3
+  for name in 20260101T000000Z-pre-revert 20260102T000000Z-pre-deploy \
+    20260103T000000Z-pre-revert 20260104T000000Z-pre-deploy; do
+    echo old > "$TEMPRO_BACKUP_DIR/tempro-$name.dump"
+  done
+  echo mine > "$TEMPRO_BACKUP_DIR/tempro-20250101-pre-deploy.dump"
+  echo mine > "$TEMPRO_BACKUP_DIR/tempro-20250101T000000Z-pre-other.dump"
+
+  run bash "$BIN_DIR/deploy.sh" "$(image_ref 2)"
+  [ "$status" -eq 0 ]
+  [ ! -e "$TEMPRO_BACKUP_DIR/tempro-20260101T000000Z-pre-revert.dump" ]
+  [ ! -e "$TEMPRO_BACKUP_DIR/tempro-20260102T000000Z-pre-deploy.dump" ]
+  [ -e "$TEMPRO_BACKUP_DIR/tempro-20260103T000000Z-pre-revert.dump" ]
+  [ -e "$TEMPRO_BACKUP_DIR/tempro-20260104T000000Z-pre-deploy.dump" ]
+  [ -e "$TEMPRO_BACKUP_DIR/tempro-20250101-pre-deploy.dump" ]
+  [ -e "$TEMPRO_BACKUP_DIR/tempro-20250101T000000Z-pre-other.dump" ]
+  [ "$(ls "$TEMPRO_BACKUP_DIR" | wc -l)" -eq 5 ]
+}
+
+@test "the dump just taken survives KEEP=1 and dumps with a later date" {
+  seed_active blue "$(image_ref 1)"
+  export TEMPRO_BACKUP_KEEP=1
+  echo old > "$TEMPRO_BACKUP_DIR/tempro-20260101T000000Z-pre-revert.dump"
+  echo skewed > "$TEMPRO_BACKUP_DIR/tempro-29990101T000000Z-pre-revert.dump"
+
+  run bash "$BIN_DIR/deploy.sh" "$(image_ref 2)"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TEMPRO_BACKUP_DIR"/*)" = "PGDMP-stub" ]
+}

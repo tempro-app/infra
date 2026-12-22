@@ -7,7 +7,7 @@ setup() {
   setup_env
   # green (image 2, schema 5) serves; blue (image 1, schema 3) is previous.
   seed_active green "$(image_ref 2)" blue "$(image_ref 1)"
-  export STUB_SCHEMA_1=3 STUB_SCHEMA_2=5
+  export STUB_SCHEMA_1=3 STUB_SCHEMA_2=5 STUB_DB_VERSION=5
 }
 
 rollback() {
@@ -76,7 +76,7 @@ assert_switched_but_not_reverted() {
   refute_called "pg_dump"
   [ "$(cat "$TEMPRO_STATE_DIR/previous")" = "green" ]
   [ ! -e "$TEMPRO_STATE_DIR/schema-revert" ]
-  ! history_has "revert-schema"
+  [[ "$(cat "$TEMPRO_STATE_DIR/history.log")" != *"revert-schema"* ]]
 }
 
 @test "any other argument is a usage error that touches nothing" {
@@ -110,7 +110,7 @@ assert_switched_but_not_reverted() {
 @test "order: preflight, start, switch, stop, dump, revert" {
   rollback --revert-schema
   [ "$status" -eq 0 ]
-  assert_order "schema-version [slot=blue" "schema-version [slot=green" \
+  assert_order "schema-version [slot=blue" "schema-version [slot=green" " psql " \
     "up -d --no-deps app [slot=blue" "caddy reload" "https://tempro.example.test/readyz" \
     "stop app [slot=green" "ps -q --filter name=^tempro-green$" "pg_dump" "--down-to 3"
 }
@@ -195,6 +195,65 @@ assert_switched_but_not_reverted() {
   [[ "$output" == *"6"*"5"* ]]
 }
 
+@test "a database ahead of the active image is refused, equal images included" {
+  # A later deploy migrated to 6 and failed: the active image has no down for it.
+  export STUB_DB_VERSION=6
+  for previous_version in 3 5; do
+    export STUB_SCHEMA_1="$previous_version"
+    rollback --revert-schema
+    assert_refused_untouched
+    [[ "$output" == *"database is at schema version 6"* ]]
+    [[ "$output" != *"not-needed"* ]]
+  done
+}
+
+@test "a database with a failed migration is refused" {
+  export STUB_DB_VERSION=failed
+  rollback --revert-schema
+  assert_refused_untouched
+  [[ "$output" == *"failed migration"* ]]
+}
+
+@test "an unreadable database version is refused" {
+  export STUB_PSQL_RC=1
+  rollback --revert-schema
+  assert_refused_untouched
+  export STUB_PSQL_RC=0
+  for value in "" "0" "5x" $'5\n6'; do
+    export STUB_DB_VERSION="$value"
+    rollback --revert-schema
+    assert_refused_untouched
+  done
+}
+
+@test "a database already at or below the target: a normal rollback" {
+  for version in 3 2; do
+    seed_active green "$(image_ref 2)" blue "$(image_ref 1)"
+    seed_loaded green
+    export STUB_DB_VERSION="$version"
+    rollback --revert-schema
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"schema-revert=not-needed"* ]]
+    refute_called "--down-to"
+    refute_called "pg_dump"
+    [ "$(cat "$TEMPRO_STATE_DIR/active")" = "blue" ]
+  done
+}
+
+@test "a resumed revert never prunes the first, complete dump" {
+  export TEMPRO_BACKUP_KEEP=1 STUB_REVERT_RC=1
+  rollback --revert-schema
+  first="$(cut -f6 "$TEMPRO_STATE_DIR/schema-revert")"
+  mv "$first" "$TEMPRO_BACKUP_DIR/tempro-20260101T000000Z-pre-revert.dump"
+  first="$TEMPRO_BACKUP_DIR/tempro-20260101T000000Z-pre-revert.dump"
+  sed -i "s|[^\t]*$|$first|" "$TEMPRO_STATE_DIR/schema-revert"
+
+  rollback --revert-schema
+  [ "$status" -eq 31 ]
+  [ -e "$first" ]
+  [[ "$output" == *"$first"* ]]
+}
+
 @test "too little space for the dump is refused before the switch" {
   export TEMPRO_BACKUP_MIN_FREE_MB=999999999
   rollback --revert-schema
@@ -271,8 +330,9 @@ assert_switched_but_not_reverted() {
 }
 
 @test "status.sh reports a revert that did not finish" {
-  bash "$BIN_DIR/status.sh" > "$BATS_TEST_TMPDIR/before"
-  ! grep -q "schema revert" "$BATS_TEST_TMPDIR/before"
+  run bash "$BIN_DIR/status.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"schema revert"* ]]
   export STUB_REVERT_RC=1
   rollback --revert-schema
 

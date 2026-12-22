@@ -14,16 +14,19 @@
 #
 # --revert-schema also reverts the migrations newer than the previous image.
 # It LOSES THE DATA written to whatever they added. Before anything starts,
-# both images must report their schema version (`tempro schema-version`). The
-# revert runs last: traffic is switched, the newer slot is confirmed stopped,
-# the database is dumped, and only then does the newer image, the only one
-# that has the downs, run `migrate --down-to <version of the previous image>`.
-# The old code serves on the newer schema meanwhile, as in any rollback.
-# Afterwards there is no way back to the newer slot: deploy forward.
+# both images must report their schema version (`tempro schema-version`), and
+# the database must not be ahead of the active image, which has no downs for
+# what a later, failed deploy migrated. The revert runs last: traffic is
+# switched, the newer slot is confirmed stopped, the database is dumped, and
+# only then does the newer image, the only one that has the downs, run
+# `migrate --down-to <version of the previous image>`. The old code serves on
+# the newer schema meanwhile, as in any rollback. Afterwards there is no way
+# back to the newer slot: deploy forward.
 # state/schema-revert records an unfinished revert; running this script with
 # --revert-schema again resumes it, and the next deploy discards it.
 # With the flag, and only then, a successful run prints one line on stdout:
-# schema-revert=done or schema-revert=not-needed (equal versions).
+# schema-revert=done or schema-revert=not-needed (the database is already at
+# the version of the previous image, or below it).
 #
 # Exit codes: 0 ok, 2 usage error or /data not mounted, 3 locked, 4 nothing to
 # roll back, 21 state and Caddy disagree, 30 rollback failed (traffic stays
@@ -126,7 +129,7 @@ main() {
   stop_slot "$active"
   log "rollback finished: slot $previous serves $previous_image"
   if [ -n "$revert" ]; then
-    log "the schema was not changed: both images have the same version"
+    log "the schema was not changed: there was nothing to revert"
     echo "schema-revert=not-needed"
   else
     log "reminder: the database schema is NOT rolled back; see RUNBOOK 'Rollback' before deploying again"
@@ -154,9 +157,9 @@ image_schema_version() {
 }
 
 # Everything that can rule out a revert while nothing has changed yet. Sets
-# TARGET_VERSION, or leaves it empty when the versions are equal.
+# TARGET_VERSION, or leaves it empty when there is nothing to revert.
 preflight_revert() {
-  local active="$1" active_image="$2" previous="$3" previous_image="$4" from to
+  local active="$1" active_image="$2" previous="$3" previous_image="$4" from to current
   is_digest_ref "$active_image" ||
     die "$EXIT_MANUAL_ROLLBACK_FAILED" "no valid image recorded for slot $active, so its migrations cannot be reverted: $USE_NORMAL"
   to="$(image_schema_version "$previous" "$previous_image")" ||
@@ -166,13 +169,23 @@ preflight_revert() {
   if ((to > from)); then
     die "$EXIT_MANUAL_ROLLBACK_FAILED" "slot $previous has schema version $to, newer than $from of slot $active, which cannot revert to it: $USE_NORMAL"
   fi
-  if ((to == from)); then
-    log "both images have schema version $to: nothing to revert, continuing as a normal rollback"
+  # The images say what each one knows; only the database says what is applied.
+  current="$(database_schema_version)" ||
+    die "$EXIT_MANUAL_ROLLBACK_FAILED" "cannot read the schema version of the database: $USE_NORMAL"
+  [ "$current" != failed ] ||
+    die "$EXIT_MANUAL_ROLLBACK_FAILED" "the database has a failed migration, or none recorded: $USE_NORMAL"
+  is_schema_version "$current" ||
+    die "$EXIT_MANUAL_ROLLBACK_FAILED" "the database reported an invalid schema version: $USE_NORMAL"
+  if ((current > from)); then
+    die "$EXIT_MANUAL_ROLLBACK_FAILED" "the database is at schema version $current (probably a later deploy that migrated it and failed), and slot $active only knows versions up to $from, so it cannot revert it: $USE_NORMAL"
+  fi
+  if ((current <= to)); then
+    log "the database is at schema version $current and slot $previous has $to: nothing to revert, continuing as a normal rollback"
     return 0
   fi
   check_backup_space pre-revert ||
     die "$EXIT_MANUAL_ROLLBACK_FAILED" "no room for the dump that a revert needs: $USE_NORMAL"
-  log "schema version $from (slot $active) will be reverted to $to (slot $previous)"
+  log "schema version $current (slot $active) will be reverted to $to (slot $previous)"
   TARGET_VERSION="$to"
 }
 

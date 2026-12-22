@@ -388,6 +388,17 @@ setup() {
   grep -qx "trusted proxies: 10.1.2.3" "$STUB_LOG"
 }
 
+@test "a blank TEMPRO_TRUSTED_PROXIES is the same as none" {
+  cp "$TEMPRO_ENV_FILE" "$BATS_TEST_TMPDIR/plain.env"
+  for blank in '' ' ' $'\t ' '"  "' $'\r'; do
+    : > "$STUB_LOG"
+    { cat "$BATS_TEST_TMPDIR/plain.env"; printf 'TEMPRO_TRUSTED_PROXIES=%s\n' "$blank"; } > "$TEMPRO_ENV_FILE"
+    run bash "$BIN_DIR/deploy.sh" "$(image_ref 1)"
+    [ "$status" -eq 0 ]
+    grep -qx "trusted proxies: 172.30.0.0/16" "$STUB_LOG"
+  done
+}
+
 # Without it every visitor would share the rate limit of Caddy.
 @test "an unknown network aborts the deploy with traffic untouched" {
   seed_active blue "$(image_ref 1)"

@@ -245,7 +245,8 @@ compose_core() {
 trusted_proxies() {
   local configured subnets
   configured="$(env_value TEMPRO_TRUSTED_PROXIES)"
-  if [ -n "$configured" ]; then
+  # Blank is unset, as for the server.
+  if [[ "$configured" =~ [^[:space:]] ]]; then
     printf '%s' "$configured"
     return 0
   fi
@@ -364,17 +365,23 @@ is_redactable_secret() {
   [[ "$1" =~ ^[A-Za-z0-9._~-]+$ ]]
 }
 
+# Matches a line that assigns $1 in any form docker compose accepts: optional
+# indentation, export prefix, spaces around = or the KEY: value form. Compose
+# skips a UTF-8 byte order mark, so the first line may start with one.
+assignment_of() {
+  printf '^(\xEF\xBB\xBF)?[[:space:]]*(export[[:space:]]+)?%s[[:space:]]*[=:]' "$1"
+}
+
 # True when env_value reads $1 exactly as docker compose would: the key is
 # not set in the process environment (compose would prefer it), the env file
-# assigns it on exactly one line in any form compose accepts (optional
-# indentation, export prefix, spaces around = or the KEY: value form), a
-# quoted value closes on that same line, and no unquoted value ends in a quote
-# (env_value would strip it, compose would not).
+# assigns it on exactly one line in any form compose accepts, a quoted value
+# closes on that same line, and no unquoted value ends in a quote (env_value
+# would strip it, compose would not).
 secret_source_is_unambiguous() {
   local key="$1" line raw
   [ -z "${!key+set}" ] || return 1
   [ -r "$TEMPRO_ENV_FILE" ] || return 1
-  [ "$(grep -cE "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*[=:]" "$TEMPRO_ENV_FILE")" = 1 ] || return 1
+  [ "$(grep -cE "$(assignment_of "$key")" "$TEMPRO_ENV_FILE")" = 1 ] || return 1
   line="$(grep -E "^${key}=" "$TEMPRO_ENV_FILE")" || return 1
   raw="${line#*=}"
   case "$raw" in
@@ -387,7 +394,7 @@ secret_source_is_unambiguous() {
 
 # True when docker compose could take $1 from anywhere, in any form.
 secret_is_mentioned() {
-  [ -n "${!1+set}" ] || grep -qsE "^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*[=:]" "$TEMPRO_ENV_FILE"
+  [ -n "${!1+set}" ] || grep -qsE "$(assignment_of "$1")" "$TEMPRO_ENV_FILE"
 }
 
 # Indents stdin for the log and replaces every literal occurrence of the

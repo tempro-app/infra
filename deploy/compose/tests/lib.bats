@@ -293,6 +293,26 @@ assert_conflicting_line_suppresses() {
   done
 }
 
+@test "redact_secrets suppresses the dump when a byte order mark hides a secret on the first line" {
+  cp "$TEMPRO_ENV_FILE" "$BATS_TEST_TMPDIR/plain.env"
+  for line in \
+    'TEMPRO_TURNSTILE__SECRET_KEY=hidden-value' \
+    'export TEMPRO_TURNSTILE__SECRET_KEY=hidden-value' \
+    'POSTGRES_PASSWORD=hidden-value'; do
+    { printf '\xEF\xBB\xBF%s\n' "$line"; cat "$BATS_TEST_TMPDIR/plain.env"; } > "$TEMPRO_ENV_FILE"
+    run redact_secrets <<< "x hidden-value"
+    [[ "$output" != *"hidden-value"* ]]
+    [[ "$output" == *"suppressed"* ]]
+  done
+}
+
+@test "redact_secrets still redacts when a byte order mark precedes something else" {
+  printf '\xEF\xBB\xBF# settings\n' | cat - "$TEMPRO_ENV_FILE" > "$BATS_TEST_TMPDIR/bom.env"
+  mv "$BATS_TEST_TMPDIR/bom.env" "$TEMPRO_ENV_FILE"
+  run redact_secrets <<< "x owner-secret-value"
+  [ "$output" = "    x [redacted]" ]
+}
+
 @test "redact_secrets suppresses the dump when the Turnstile secret is in the environment" {
   export TEMPRO_TURNSTILE__SECRET_KEY=turnstile-value
   run redact_secrets <<< "x turnstile-value"

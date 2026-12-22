@@ -46,7 +46,11 @@ Internet ──► Caddy (tempro-core) ──► tempro-blue  or  tempro-green �
    (or the maintenance page on a first deploy), stop the target, exit 20.
 8. Record the state (`active` is the commit point, then `previous`,
    `history.log`; `pending` is removed). The previous slot keeps running
-   until `finalize.sh`, so a rollback during the soak period is instant.
+   until `finalize.sh`, so a rollback during the soak period is instant. One
+   exception: when this bundle changes `compose.app.yml`, the first manual
+   rollback to a slot created by the older bundle recreates its container, so
+   it takes a start and a readiness wait. Traffic stays on the current slot
+   meanwhile.
 
 ### Interrupted runs
 

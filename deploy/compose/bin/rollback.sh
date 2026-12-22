@@ -4,7 +4,8 @@
 #   rollback.sh [--revert-schema]
 #
 # Starts the previous slot (instant if it is still running during the soak
-# period), waits for /readyz, switches Caddy, verifies through Caddy and stops
+# period, unless an older bundle created its container: compose then recreates
+# it, once), waits for /readyz, switches Caddy, verifies through Caddy and stops
 # the slot it rolled back from.
 #
 # By default the DATABASE SCHEMA IS NOT ROLLED BACK and no migration command

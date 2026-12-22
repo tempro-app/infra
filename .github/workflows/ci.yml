@@ -136,6 +136,21 @@ jobs:
         run: |
           docker compose -p tempro-core -f compose.core.yml --env-file env.example config -q
           docker compose -p tempro-blue -f compose.app.yml --env-file env.example --profile migrate config -q
+      - name: The app slot gets every Turnstile setting of the env file
+        env:
+          TEMPRO_SLOT: blue
+          TEMPRO_IMAGE: ghcr.io/tempro-app/tempro@sha256:0000000000000000000000000000000000000000000000000000000000000000
+        run: |
+          set -Eeuo pipefail
+          for name in SECRET_KEY SITE_KEY HOSTNAMES; do
+            grep -q "^# TEMPRO_TURNSTILE__$name=" env.example \
+              || { echo "env.example does not list TEMPRO_TURNSTILE__$name"; exit 1; }
+            { cat env.example; echo "TEMPRO_TURNSTILE__$name=value-of-$name"; } > "$RUNNER_TEMP/turnstile.env"
+            docker compose -f compose.app.yml --env-file "$RUNNER_TEMP/turnstile.env" config --format json \
+              | jq -e --arg name "$name" \
+                '.services.app.environment["TEMPRO_TURNSTILE__" + $name] == "value-of-" + $name' > /dev/null \
+              || { echo "compose.app.yml does not pass TEMPRO_TURNSTILE__$name"; exit 1; }
+          done
       - name: The app slot refuses to render without an image
         run: |
           if docker compose -f compose.app.yml --env-file env.example config -q 2> "$RUNNER_TEMP/no-image.err"; then

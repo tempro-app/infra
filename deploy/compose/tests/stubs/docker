@@ -11,6 +11,18 @@
 #   STUB_ROLES_EXIT      exit code reported for the postgres-roles container
 #   STUB_CADDY_DOWN      when set, the Caddy admin API is unreachable
 #   STUB_LOGS_TEXT       what `docker logs` prints (default "stub log line")
+#   STUB_SCHEMA_<n>      what `schema-version` prints with the image
+#                        image_ref <n>; unset: an image without the command
+#   STUB_DB_VERSION      what `psql` prints: the version the database is at
+#   STUB_PSQL_RC         exit code of `psql`
+#   STUB_STOP_RC         exit code of `compose stop`
+#   STUB_STOP_IGNORED    when set, a stop that succeeds leaves the slot running
+#   STUB_REVERT_RC       exit code of `migrate --down-to`
+#   STUB_REVERT_TEXT     what `migrate --down-to` prints
+#   STUB_REVERT_STUCK    when set, the revert container cannot be removed
+#   STUB_KILL_ON         "<signal> <pattern>": sends the signal to rollback.sh
+#                        while a call matching the glob pattern runs
+# A slot counts as running until `compose stop`, and again after `compose up`.
 # A successful `caddy reload` copies upstream.caddy to $STUB_CADDY_LOADED,
 # which models the config Caddy holds in memory (the admin API returns it;
 # before any reload it falls back to the file on disk).
@@ -22,10 +34,50 @@ else
   echo "docker $args" >> "$STUB_LOG"
 fi
 
+if [ -n "${STUB_KILL_ON:-}" ]; then
+  # shellcheck disable=SC2053 # a glob pattern on purpose
+  if [[ "$args" == *${STUB_KILL_ON#* }* ]]; then
+    pkill "-${STUB_KILL_ON%% *}" -f bin/rollback.sh
+  fi
+fi
+
+stopped="$BATS_TEST_TMPDIR/stopped-${TEMPRO_SLOT:-}"
 case "$args" in
   pull\ *) exit "${STUB_PULL_RC:-0}" ;;
+  compose*" run "*" schema-version")
+    version="STUB_SCHEMA_$((10#${TEMPRO_IMAGE: -4}))"
+    if [ -z "${!version+set}" ]; then
+      echo "error: unrecognized subcommand 'schema-version'" >&2
+      exit 2
+    fi
+    echo "Container created" >&2
+    printf '%s\n' "${!version}"
+    exit 0
+    ;;
+  compose*" run "*" --down-to "*)
+    # What a crash at this very moment would leave behind.
+    echo "at revert: previous=$(cat "$TEMPRO_STATE_DIR/previous" 2> /dev/null || echo none)" >> "$STUB_LOG"
+    [ -z "${STUB_REVERT_TEXT:-}" ] || echo "$STUB_REVERT_TEXT"
+    exit "${STUB_REVERT_RC:-0}"
+    ;;
   compose*" run "*migrate*) exit "${STUB_MIGRATE_RC:-0}" ;;
-  compose*" up "*) exit "${STUB_UP_RC:-0}" ;;
+  compose*" up "*)
+    rm -f "$stopped"
+    exit "${STUB_UP_RC:-0}"
+    ;;
+  compose*" stop "*)
+    [ "${STUB_STOP_RC:-0}" -ne 0 ] || [ -n "${STUB_STOP_IGNORED:-}" ] || : > "$stopped"
+    exit "${STUB_STOP_RC:-0}"
+    ;;
+  "ps "*name=^tempro-schema-revert\$*)
+    [ -z "${STUB_REVERT_STUCK:-}" ] || echo "c0ffee"
+    exit 0
+    ;;
+  "ps "*name=^tempro-*)
+    slot="${args#*name=^tempro-}"
+    [ -e "$BATS_TEST_TMPDIR/stopped-${slot%%\$*}" ] || echo "c0ffee"
+    exit 0
+    ;;
   compose*) exit 0 ;;
   *"caddy reload"*)
     rc="${STUB_RELOAD_RC:-0}"
@@ -51,6 +103,10 @@ case "$args" in
     exit 0
     ;;
   *wget*) exit 0 ;;
+  *" psql "*)
+    printf '%s\n' "${STUB_DB_VERSION:-}"
+    exit "${STUB_PSQL_RC:-0}"
+    ;;
   *pg_dump*)
     echo "PGDMP-stub"
     exit "${STUB_PGDUMP_RC:-0}"

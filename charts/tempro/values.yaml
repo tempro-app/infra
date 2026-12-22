@@ -27,6 +27,9 @@ env:
   # TEMPRO_SHUTDOWN__TIMEOUT_SECS (default 20). Keep the sum below
   # terminationGracePeriodSeconds.
   TEMPRO_SHUTDOWN__DRAIN_DELAY_SECS: "5"
+  # Behind an ingress set the addresses its pods connect from, or all visitors
+  # share one rate limit (see the README):
+  # TEMPRO_TRUSTED_PROXIES: 10.42.0.0/16
 
 containerPort: 8080
 

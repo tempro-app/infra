@@ -46,7 +46,11 @@ Internet ──► Caddy (tempro-core) ──► tempro-blue  or  tempro-green �
    (or the maintenance page on a first deploy), stop the target, exit 20.
 8. Record the state (`active` is the commit point, then `previous`,
    `history.log`; `pending` is removed). The previous slot keeps running
-   until `finalize.sh`, so a rollback during the soak period is instant.
+   until `finalize.sh`, so a rollback during the soak period is instant. One
+   exception: when this bundle changes `compose.app.yml`, the first manual
+   rollback to a slot created by the older bundle recreates its container, so
+   it takes a start and a readiness wait. Traffic stays on the current slot
+   meanwhile.
 
 ### Interrupted runs
 
@@ -66,6 +70,32 @@ Exit codes are listed at the top of `bin/lib.sh` (10: failed before the
 switch, traffic untouched; 20: rolled back automatically; 21: rollback failed
 too, manual action needed; 30: rollback failed, traffic stays where it was;
 31: rolled back, but the requested schema revert did not finish).
+
+### Client addresses, rate limit and Turnstile
+
+The server limits the public booking API per client address, so it must know
+who is behind Caddy. Caddy trusts nobody in front of it: it discards an
+`X-Forwarded-For` sent by the client and writes the address that connected.
+The app believes that header only from the subnets of the `tempro` network,
+which `deploy.sh` and `rollback.sh` read from Docker each time they start a
+slot (no subnet → the slot is not started, traffic untouched). The slots
+publish no port, so from outside the host nobody can reach them there without
+Caddy: **never add `ports:` to `compose.app.yml`**. `TEMPRO_TRUSTED_PROXIES` in
+the env file replaces the detected value.
+
+- The counters live in the memory of a slot: every deploy or rollback starts
+  them again.
+- `TEMPRO_TURNSTILE__SECRET_KEY` is optional. Without it deploys work and
+  bookings are not verified. With it, the host must reach
+  `challenges.cloudflare.com`, or bookings are refused with `503`. Logs shown
+  by the scripts have it redacted.
+- If a CDN or another proxy is ever put in front of Caddy, configure
+  `trusted_proxies` in the Caddyfile first: otherwise every visitor becomes
+  the CDN.
+
+**Release order: this bundle first, then the server.** Older server images
+ignore the new variables. The other way round, a new server started by an old
+bundle trusts nobody and puts every visitor in one shared limit.
 
 ### Rollback and the database schema
 

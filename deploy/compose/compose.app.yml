@@ -37,6 +37,18 @@ services:
       # timeout to finish.
       TEMPRO_SHUTDOWN__DRAIN_DELAY_SECS: ${TEMPRO_SHUTDOWN__DRAIN_DELAY_SECS:-5}
       TEMPRO_SHUTDOWN__TIMEOUT_SECS: ${TEMPRO_SHUTDOWN__TIMEOUT_SECS:-20}
+      # Whose X-Forwarded-For is believed. The scripts fill in the subnet of
+      # the "tempro" network (lib.sh trusted_proxies); this is safe because
+      # the slot publishes no port. Do not add one.
+      TEMPRO_TRUSTED_PROXIES: ${TEMPRO_TRUSTED_PROXIES:-}
+      # Requests per client address on the public booking API.
+      TEMPRO_RATE_LIMIT__READ_BURST: ${TEMPRO_RATE_LIMIT__READ_BURST:-60}
+      TEMPRO_RATE_LIMIT__READ_PER_MINUTE: ${TEMPRO_RATE_LIMIT__READ_PER_MINUTE:-120}
+      TEMPRO_RATE_LIMIT__WRITE_BURST: ${TEMPRO_RATE_LIMIT__WRITE_BURST:-10}
+      TEMPRO_RATE_LIMIT__WRITE_PER_MINUTE: ${TEMPRO_RATE_LIMIT__WRITE_PER_MINUTE:-10}
+      # Empty: bookings are not verified with Cloudflare Turnstile.
+      TEMPRO_TURNSTILE__SECRET_KEY: ${TEMPRO_TURNSTILE__SECRET_KEY:-}
+      TEMPRO_TURNSTILE__HOSTNAMES: ${TEMPRO_TURNSTILE__HOSTNAMES:-}
     # Must exceed drain delay + timeout (5 + 20 by default) by at least 5 s;
     # bin/deploy.sh refuses to deploy otherwise.
     stop_grace_period: ${TEMPRO_STOP_GRACE_SECS:-40}s

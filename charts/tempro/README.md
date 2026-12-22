@@ -29,6 +29,14 @@ kubectl create secret generic tempro-database \
 
 In the official cluster this Secret is managed with SOPS + Flux.
 
+## Client addresses behind an ingress
+
+The server limits the public booking API per client address and believes
+`X-Forwarded-For` only from `TEMPRO_TRUSTED_PROXIES` (in `env`). Set it to what
+the ingress controller connects from; without it all visitors share one limit.
+Any pod in a trusted range could forge its address, so combine it with
+`networkPolicy.enabled`. Each `api` replica counts on its own.
+
 ## Install
 
 ```sh

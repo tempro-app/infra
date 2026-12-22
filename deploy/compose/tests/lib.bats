@@ -255,3 +255,67 @@ assert_conflicting_line_suppresses() {
   [[ "$output" != *"server-secret-value"* ]]
   [[ "$output" == *"suppressed"* ]]
 }
+
+@test "redact_secrets replaces the Turnstile secret when there is one" {
+  echo 'TEMPRO_TURNSTILE__SECRET_KEY=0x4AAA-turnstile_secret' >> "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "a 0x4AAA-turnstile_secret b owner-secret-value c server-secret-value"
+  [ "$output" = "    a [redacted] b [redacted] c [redacted]" ]
+}
+
+@test "redact_secrets works without a Turnstile secret, absent or empty" {
+  for line in '# TEMPRO_TURNSTILE__SECRET_KEY=' 'TEMPRO_TURNSTILE__SECRET_KEY=' 'TEMPRO_TURNSTILE__SECRET_KEY=""'; do
+    sed -i '/TURNSTILE/d' "$TEMPRO_ENV_FILE"
+    echo "$line" >> "$TEMPRO_ENV_FILE"
+    run redact_secrets <<< "x owner-secret-value"
+    [ "$output" = "    x [redacted]" ]
+  done
+}
+
+@test "redact_secrets leaves no fragment when a password is inside the Turnstile secret" {
+  echo 'TEMPRO_TURNSTILE__SECRET_KEY=0x-server-secret-value-9' >> "$TEMPRO_ENV_FILE"
+
+  run redact_secrets <<< "x 0x-server-secret-value-9 y server-secret-value"
+  [ "$output" = "    x [redacted] y [redacted]" ]
+}
+
+@test "redact_secrets suppresses the dump when the Turnstile secret is misread" {
+  for line in \
+    'export TEMPRO_TURNSTILE__SECRET_KEY=turnstile-value' \
+    'TEMPRO_TURNSTILE__SECRET_KEY=turnstile-value # new' \
+    'TEMPRO_TURNSTILE__SECRET_KEY: turnstile-value' \
+    $'TEMPRO_TURNSTILE__SECRET_KEY=turnstile-value\nTEMPRO_TURNSTILE__SECRET_KEY='; do
+    sed -i '/TURNSTILE/d' "$TEMPRO_ENV_FILE"
+    printf '%s\n' "$line" >> "$TEMPRO_ENV_FILE"
+    run redact_secrets <<< "x turnstile-value"
+    [[ "$output" != *"turnstile-value"* ]]
+    [[ "$output" == *"suppressed"* ]]
+  done
+}
+
+@test "redact_secrets suppresses the dump when a byte order mark hides a secret on the first line" {
+  cp "$TEMPRO_ENV_FILE" "$BATS_TEST_TMPDIR/plain.env"
+  for line in \
+    'TEMPRO_TURNSTILE__SECRET_KEY=hidden-value' \
+    'export TEMPRO_TURNSTILE__SECRET_KEY=hidden-value' \
+    'POSTGRES_PASSWORD=hidden-value'; do
+    { printf '\xEF\xBB\xBF%s\n' "$line"; cat "$BATS_TEST_TMPDIR/plain.env"; } > "$TEMPRO_ENV_FILE"
+    run redact_secrets <<< "x hidden-value"
+    [[ "$output" != *"hidden-value"* ]]
+    [[ "$output" == *"suppressed"* ]]
+  done
+}
+
+@test "redact_secrets still redacts when a byte order mark precedes something else" {
+  printf '\xEF\xBB\xBF# settings\n' | cat - "$TEMPRO_ENV_FILE" > "$BATS_TEST_TMPDIR/bom.env"
+  mv "$BATS_TEST_TMPDIR/bom.env" "$TEMPRO_ENV_FILE"
+  run redact_secrets <<< "x owner-secret-value"
+  [ "$output" = "    x [redacted]" ]
+}
+
+@test "redact_secrets suppresses the dump when the Turnstile secret is in the environment" {
+  export TEMPRO_TURNSTILE__SECRET_KEY=turnstile-value
+  run redact_secrets <<< "x turnstile-value"
+  [[ "$output" != *"turnstile-value"* ]]
+  [[ "$output" == *"suppressed"* ]]
+}

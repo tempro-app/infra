@@ -32,6 +32,8 @@ services:
       TEMPRO_MIGRATE_ON_START: "false"
       TEMPRO_LOG__FILTER: ${TEMPRO_LOG__FILTER:-info}
       TEMPRO_LOG__FORMAT: json
+      # The address in the QR codes of the booking pages.
+      TEMPRO_PUBLIC_URL: "${TEMPRO_PUBLIC_URL:-https://${TEMPRO_DOMAIN:?TEMPRO_DOMAIN must be the public host name}}"
       # On SIGTERM /readyz turns 503 for the drain delay (Caddy's active health
       # check stops routing to the slot), then in-flight requests get the
       # timeout to finish.

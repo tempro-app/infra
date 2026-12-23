@@ -71,6 +71,15 @@ switch, traffic untouched; 20: rolled back automatically; 21: rollback failed
 too, manual action needed; 30: rollback failed, traffic stays where it was;
 31: rolled back, but the requested schema revert did not finish).
 
+### Public address and QR codes
+
+The slots get `TEMPRO_PUBLIC_URL`, the address in the QR codes of the booking
+pages: `https://` and `TEMPRO_DOMAIN` unless the env file sets another one. A
+new domain applies from the next deploy, but a printed code keeps the address
+it was made with: **do not print any before the final domain is in place**.
+An address the server cannot use keeps the new slot from starting, so the
+deploy fails before traffic is switched.
+
 ### Client addresses, rate limit and Turnstile
 
 The server limits the public booking API per client address, so it must know

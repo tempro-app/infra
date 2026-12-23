@@ -151,6 +151,24 @@ jobs:
                 '.services.app.environment["TEMPRO_TURNSTILE__" + $name] == "value-of-" + $name' > /dev/null \
               || { echo "compose.app.yml does not pass TEMPRO_TURNSTILE__$name"; exit 1; }
           done
+      - name: The app slot knows its public address
+        env:
+          TEMPRO_SLOT: blue
+          TEMPRO_IMAGE: ghcr.io/tempro-app/tempro@sha256:0000000000000000000000000000000000000000000000000000000000000000
+        run: |
+          set -Eeuo pipefail
+          grep -q '^# TEMPRO_PUBLIC_URL=' env.example \
+            || { echo "env.example does not list TEMPRO_PUBLIC_URL"; exit 1; }
+          # $1: what the slot must get, $2: a line added to the env file.
+          expect() {
+            { grep -v '^TEMPRO_DOMAIN=' env.example; echo "TEMPRO_DOMAIN=book.example"; echo "$2"; } > "$RUNNER_TEMP/public-url.env"
+            docker compose -f compose.app.yml --env-file "$RUNNER_TEMP/public-url.env" config --format json \
+              | jq -e --arg url "$1" '.services.app.environment.TEMPRO_PUBLIC_URL == $url' > /dev/null \
+              || { echo "the slot must get $1 with the line '$2'"; exit 1; }
+          }
+          expect https://book.example ""
+          expect https://book.example "TEMPRO_PUBLIC_URL="
+          expect https://other.example "TEMPRO_PUBLIC_URL=https://other.example"
       - name: The app slot refuses to render without an image
         run: |
           if docker compose -f compose.app.yml --env-file env.example config -q 2> "$RUNNER_TEMP/no-image.err"; then

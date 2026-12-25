@@ -18,7 +18,7 @@ services:
   # minimum length.
   postgres-preflight:
     <<: *hardening
-    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    image: postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     container_name: tempro-postgres-preflight
     restart: "no"
     network_mode: none
@@ -46,7 +46,7 @@ services:
   # every start fixes hosts whose cloud-init created it as root. Idempotent.
   postgres-datadir:
     <<: *hardening
-    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    image: postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     container_name: tempro-postgres-datadir
     restart: "no"
     network_mode: none
@@ -56,7 +56,7 @@ services:
     entrypoint: ["sh", "-c", "chown 70:70 /var/lib/postgresql && chmod 0700 /var/lib/postgresql"]
 
   postgres:
-    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    image: postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     container_name: tempro-postgres
     restart: unless-stopped
     depends_on:
@@ -91,7 +91,7 @@ services:
   # start. Idempotent.
   postgres-roles:
     <<: *hardening
-    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    image: postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     container_name: tempro-postgres-roles
     restart: "no"
     depends_on:
